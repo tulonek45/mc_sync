@@ -11,6 +11,10 @@ def expand_path(value):
 
 @dataclass
 class ServerConfig:
+
+    api_url: str
+    profile: str
+
     server_path: Path = Path("server")
     jar_name: str = "server.jar"
     world_name: str = "world"
@@ -20,9 +24,6 @@ class ServerConfig:
     max_ram: str = "4G"
     jvm_args: list[str] = field(default_factory=list)
     server_args: list[str] = field(default_factory=lambda: ["nogui"])
-
-    api_url: str
-    profile: str
     
     lease_ttl: int = 300
     lease_heartbeat: int = 240

@@ -1,20 +1,41 @@
 from minecraft import MinecraftServer
+from client import SyncClient
+from credentials import get_token
+
 
 class ServerManager:
     def __init__(self, config):
         self.config = config
+        self.world_dir = self.config.server_path / self.config.world_name
         self.minecraft = MinecraftServer(self.config)
+        self.sync_client = SyncClient(token=get_token(), config=self.config)
+        self.server_started = False
+
+
+    def _start(self):
+        self.sync_client.acquire_lock()
+        self.sync_client.download_world(self.world_dir)
+        self.minecraft.start()
+        self.server_started = True
+        if self.minecraft.process:
+            self.minecraft.process.wait()
+
+
+    def _stop(self):
+        if self.minecraft.process:
+            self.minecraft.stop()
+        if self.sync_client.lock_acquired:
+            try:
+                if self.server_started:
+                    self.sync_client.upload_world(self.world_dir)
+            finally:
+                self.sync_client.release_lock()
+
 
     def run(self):
         try:
-            self.minecraft.start()
-            if self.minecraft.process:
-                self.minecraft.process.wait()       
+            self._start()
         finally:
-            process = self.minecraft.process
-            if process is not None and process.poll() is None:
-                self.minecraft.stop()
+            self._stop()
 
-        returncode = 0 if self.minecraft.process and self.minecraft.process.returncode == 0 else 1  
-        
-        return returncode
+        return 0 if (self.minecraft.process and self.minecraft.process.returncode == 0) else 1
