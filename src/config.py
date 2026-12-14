@@ -21,6 +21,12 @@ class ServerConfig:
     jvm_args: list[str] = field(default_factory=list)
     server_args: list[str] = field(default_factory=lambda: ["nogui"])
 
+    api_url: str
+    profile: str
+    
+    lease_ttl: int = 300
+    lease_heartbeat: int = 240
+
     save_timeout_s: int = 120
     stop_timeout_s: int = 120
 

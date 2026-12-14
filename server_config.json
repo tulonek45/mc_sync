@@ -9,6 +9,10 @@
     "server_args": [
         "nogui"
     ],
+    "api_url": "https://mcsync-e2e.kasper-tulonen.workers.dev",
+    "profile": "vanilla",
+    "lease_ttl": 300,
+    "lease_heartbeat": 240,
     "save_timeout_s": 120,
     "stop_timeout_s": 60
 }
