@@ -1,8 +1,9 @@
-import sys
 from pathlib import Path
+from PySide6.QtWidgets import QApplication, QMessageBox
+
 from config import ServerConfig
 from errors import ConfigurationError
-from manager import ServerManager
+from gui.main_window import MainWindow
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -10,12 +11,17 @@ CONFIG_PATH = ROOT / "server_config.json"
 
 
 def main():
+    app = QApplication([])
+
     try:
         config = ServerConfig.load_from_json(CONFIG_PATH)
-        return ServerManager(config).run()
     except ConfigurationError as exc:
-        print(f"Configuration error: {exc}", file=sys.stderr)
+        QMessageBox.critical(None, "Configuration Error", str(exc))
         return 2
+
+    window = MainWindow(config)
+    window.show()
+    return app.exec()
 
 
 if __name__ == "__main__":
