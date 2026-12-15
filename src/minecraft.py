@@ -7,8 +7,9 @@ from errors import ConfigurationError
 
 
 class MinecraftServer:
-    def __init__(self, config):
+    def __init__(self, config, output_callback=None):
         self.config = config
+        self.output_callback = output_callback
         self.java = str(self.config.jre_path)
         self.process = None
         self.input_lock = threading.Lock()
@@ -47,12 +48,13 @@ class MinecraftServer:
 
         threading.Thread(target=self._read_output, daemon=True).start()
         threading.Thread(target=self._forward_console_input, daemon=True).start()
-        print("Minecraft server started.")
 
 
     def _read_output(self):
         for line in self.process.stdout:
             print(line, end="")
+            if self.output_callback:
+                self.output_callback(line)
             lowered_line = line.lower()
             if "saved the game" in lowered_line or "changes to the world were saved" in lowered_line:
                 self.saved_event.set()
@@ -91,7 +93,7 @@ class MinecraftServer:
             try:
                 self.process.wait(timeout=self.config.stop_timeout_s)
             except subprocess.TimeoutExpired:
-                print("WARNING: Minecraft did not stop gracefully; terminating it.", file=sys.stderr)
+                self.output_callback("WARNING: Minecraft did not stop gracefully; terminating it.")
                 self.process.terminate()
 
         return self.process.poll() is not None

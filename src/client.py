@@ -23,7 +23,7 @@ class SyncClient:
     def acquire_lock(self):
         r = self.s.post(f"{self.api}/p/{self.profile}/lock", json={"ttl": self.config.lease_ttl})
         if r.status_code == 409:
-            raise RuntimeError(f"World is in use by {r.json().get('holder')}")
+            raise RuntimeError(f"World is already hosted by {r.json().get('holder')}")
         r.raise_for_status()
         self._stop.clear()
         self.lease_lost.clear()
@@ -38,13 +38,26 @@ class SyncClient:
         return r.json()
 
 
+    def list_profiles(self):
+        r = self.s.get(f"{self.api}/profiles", timeout=10)
+        r.raise_for_status()
+        data = r.json()
+        profiles = data.get("profiles") or []
+        names = []
+        for profile in profiles:
+            name = profile.get("name")
+            if name:
+                names.append(str(name))
+
+        return list(dict.fromkeys(names))
+
+
     def _heartbeat(self):
         while not self._stop.wait(self.config.lease_heartbeat):
             try:
                 r = self.s.post(f"{self.api}/p/{self.profile}/heartbeat", timeout=10)
                 r.raise_for_status()
-            except requests.RequestException as e:
-                print(f"Heartbeat failed: {e}", file=sys.stderr)
+            except requests.RequestException:
                 self.lock_acquired = False
                 self._stop.set()
                 self.lease_lost.set()
@@ -57,8 +70,6 @@ class SyncClient:
         if self.lock_acquired:
             try:
                 self.s.post(f"{self.api}/p/{self.profile}/release", timeout=10)
-            except requests.RequestException as e:
-                print(f"Failed to release lock: {e}", file=sys.stderr)
             finally:
                 self.lock_acquired = False
 

@@ -1,0 +1,29 @@
+from PySide6.QtCore import QObject, Signal
+from client import SyncClient
+from credentials import get_token
+
+
+class ProfileWorker(QObject):
+    profiles_loaded = Signal(list)
+    profiles_error = Signal(str)
+    whoami_loaded = Signal(object)
+    whoami_error = Signal(str)
+
+
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+
+
+    def load(self):
+        client = SyncClient(get_token(), self.config)
+        try:
+            profiles = client.list_profiles()
+            self.profiles_loaded.emit(profiles)
+        except Exception as exc:
+            self.profiles_error.emit(str(exc))
+
+        try:
+            self.whoami_loaded.emit(client.whoami())
+        except Exception as exc:
+            self.whoami_error.emit(str(exc))
