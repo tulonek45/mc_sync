@@ -99,7 +99,7 @@ class MinecraftServer:
         if not self.send_console("save-all flush"):
             raise RuntimeError("Minecraft did not accept the save-all flush command.")
         if not self.saved_event.wait(timeout=self.config.save_timeout_s):
-            raise RuntimeError("Timed out waiting for Minecraft to flush the world save.")
+            raise TimeoutError("Timed out waiting for Minecraft to flush the world save.")
 
 
     def wait_until_ready(self):
@@ -108,7 +108,6 @@ class MinecraftServer:
         while not self.ready_event.is_set():
             if not self.is_running():
                 raise RuntimeError(f"Minecraft exited before becoming ready.")
-
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Timed out waiting for Minecraft to become ready.")
@@ -116,9 +115,7 @@ class MinecraftServer:
 
 
     def _wait_for_exit(self):
-        if not self.is_running():
-            return True
-        while self.process.poll() is None:
+        while self.is_running():
             try:
                 self.process.wait(timeout=self.config.stop_timeout_s)
             except subprocess.TimeoutExpired:
@@ -129,8 +126,7 @@ class MinecraftServer:
                 except subprocess.TimeoutExpired:
                     self._report("WARNING: Minecraft did not terminate gracefully; killing it.")
                     self.process.kill()
-
-        return not self.is_running()
+        return True
 
 
     def try_flush_world(self):
