@@ -18,12 +18,13 @@ class ProfileWorker(QObject):
     def load(self):
         client = SyncClient(get_token(), self.config)
         try:
+            self.whoami_loaded.emit(client.whoami())
+        except Exception as exc:
+            self.whoami_error.emit(str(exc))
+            return
+        try:
             profiles = client.list_profiles()
             self.profiles_loaded.emit(profiles)
         except Exception as exc:
             self.profiles_error.emit(str(exc))
 
-        try:
-            self.whoami_loaded.emit(client.whoami())
-        except Exception as exc:
-            self.whoami_error.emit(str(exc))

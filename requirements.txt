@@ -1,4 +1,4 @@
 dataclasses
 requests
-dotenv
+keyring
 pyside6

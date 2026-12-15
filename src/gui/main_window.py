@@ -1,4 +1,4 @@
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, QTimer
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -11,19 +11,20 @@ from PySide6.QtWidgets import (
     QStatusBar,
     QVBoxLayout,
     QWidget,
+    QDialog,
 )
 
 from gui.server_worker import ServerWorker
 from gui.profile_worker import ProfileWorker
+from gui.token_dialog import TokenDialog
+import credentials
 
 
 class MainWindow(QMainWindow):
-    console_command = Signal(str)
-
-
     def __init__(self, config):
         super().__init__()
         self.config = config
+        self._signed_in_id = None
         self._closing = False
 
         self.setWindowTitle("MC Sync")
@@ -31,10 +32,14 @@ class MainWindow(QMainWindow):
         central = QWidget()
         layout = QVBoxLayout(central)
 
-        # Whoami label
-        self.whoami_label = QLabel()
-        self.whoami_label.setText("Signed in as: ")
-        layout.addWidget(self.whoami_label)
+        # Whoami label and token update
+        header_row = QHBoxLayout()
+        self.whoami_label = QLabel("Signed in as: ")
+        self.token_button = QPushButton("Update Token")
+        header_row.addWidget(self.whoami_label)
+        header_row.addStretch()
+        header_row.addWidget(self.token_button)
+        layout.addLayout(header_row)
 
         # Profile selection
         profile_row = QHBoxLayout()
@@ -47,6 +52,7 @@ class MainWindow(QMainWindow):
         control_row = QHBoxLayout()
         self.start_button = QPushButton("Start Server")
         self.stop_button = QPushButton("Stop Server")
+        self.start_button.setEnabled(False)
         self.stop_button.setEnabled(False)
         control_row.addWidget(self.start_button)
         control_row.addWidget(self.stop_button)
@@ -67,10 +73,11 @@ class MainWindow(QMainWindow):
 
         # Status bar
         self.status_bar = QStatusBar()
-        self.status_bar.showMessage("Ready")
+        self.status_bar.showMessage("Initializing...")
         self.setStatusBar(self.status_bar)
 
         # Connect signals and slots
+        self.token_button.clicked.connect(lambda: self.prompt_for_token(is_initial=False))
         self.profile_combo.currentTextChanged.connect(self.switch_profile)
         self.start_button.clicked.connect(self.start_server)
         self.stop_button.clicked.connect(self.stop_server)
@@ -81,18 +88,51 @@ class MainWindow(QMainWindow):
         self.profile_worker = None
 
         self.setCentralWidget(central)
+        QTimer.singleShot(0, self.initialize_session)
+
+
+    def is_signed_in(self):
+        return self._signed_in_id is not None
+
+
+    def initialize_session(self):
+        if not credentials.get_token():
+            if not self.prompt_for_token(is_initial=True):
+                self.clear_whoami()
+                return
         self.load_profiles()
 
 
+    def prompt_for_token(self, is_initial=False):
+        if self.server_worker is not None:
+            QMessageBox.warning(self, "Server Running", "Stop the server before updating the token.")
+            return False
+        if self.profile_worker is not None:
+            QMessageBox.warning(self, "Busy", "Please wait until the current operation finishes.")
+            return False
+        dialog = TokenDialog(self, is_initial=is_initial)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            credentials.store_token(dialog.get_token_value())
+            self.status_bar.showMessage("Token updated. Reloading account...")
+            if not is_initial:
+                self.load_profiles()
+            return True
+        return False
+
+
     def load_profiles(self):
+        if self.profile_thread is not None:
+            return
+        self.token_button.setEnabled(False)
+        self.start_button.setEnabled(False)
         self.profile_thread = QThread(self)
         self.profile_worker = ProfileWorker(self.config)
         self.profile_worker.moveToThread(self.profile_thread)
         self.profile_thread.started.connect(self.profile_worker.load)
-        self.profile_worker.profiles_loaded.connect(self.populate_profiles)
-        self.profile_worker.profiles_error.connect(self.profile_load_error)
-        self.profile_worker.whoami_loaded.connect(self.show_whoami)
-        self.profile_worker.whoami_error.connect(self.whoami_load_error)
+        self.profile_worker.profiles_loaded.connect(self.profile_success)
+        self.profile_worker.profiles_error.connect(self.profile_error)
+        self.profile_worker.whoami_loaded.connect(self.whoami_success)
+        self.profile_worker.whoami_error.connect(self.whoami_error)
         self.profile_worker.profiles_loaded.connect(self.profile_thread.quit)
         self.profile_worker.profiles_error.connect(self.profile_thread.quit)
         self.profile_worker.whoami_loaded.connect(self.profile_thread.quit)
@@ -102,21 +142,21 @@ class MainWindow(QMainWindow):
         self.profile_thread.start()
 
 
-    def populate_profiles(self, profiles):
+    def profile_success(self, profiles):
         self.profile_combo.blockSignals(True)
         self.profile_combo.clear()
         if profiles:
             self.profile_combo.addItems(profiles)
-        else:
-            self.profile_combo.addItem(self.config.profile)
-
         index = self.profile_combo.findText(self.config.profile)
         if index >= 0:
             self.profile_combo.setCurrentIndex(index)
+        else:
+            self.profile_combo.setCurrentIndex(0)
+            self.config.profile = self.profile_combo.currentText()
         self.profile_combo.blockSignals(False)
 
 
-    def profile_load_error(self, message):
+    def profile_error(self, message):
         self.profile_combo.blockSignals(True)
         self.profile_combo.clear()
         self.profile_combo.addItem(self.config.profile)
@@ -124,15 +164,32 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "Profile Error", f"Could not load profiles:\n{message}")
 
 
-    def show_whoami(self, identity):
-        display_name = identity.get("name")
-        if display_name is not None:
-            self.whoami_label.setText(f"Signed in as: {display_name}")
-            return
+    def clear_profiles(self):
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        self.profile_combo.blockSignals(False)
 
 
-    def whoami_load_error(self, message):
+    def whoami_success(self, identity):
+        self._signed_in_id = identity.get("id") or "unknown"
+        display_name = identity.get("name") or "unknown"
+        self.whoami_label.setText(f"Signed in as: {display_name}")
+        self.status_bar.showMessage("Ready")
+        self.start_button.setEnabled(True)
+
+
+    def whoami_error(self, message):
+        credentials.clear_token()
+        self.clear_whoami()
         QMessageBox.warning(self, "Authorization error", f"Could not load account information:\n{message}")
+
+
+    def clear_whoami(self):
+        self._signed_in_id = None
+        self.whoami_label.setText("Signed in as: Not authenticated")
+        self.status_bar.showMessage("API token required")
+        self.start_button.setEnabled(False)
+        self.clear_profiles()
 
 
     def switch_profile(self, profile):
@@ -151,6 +208,17 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage(f"Profile switched to {profile}")
 
 
+    def profile_thread_finished(self):
+        thread = self.profile_thread
+        self.token_button.setEnabled(True)
+        self.start_button.setEnabled(self.is_signed_in())
+        self.profile_thread = None
+        self.profile_worker = None
+        if thread:
+            thread.deleteLater()
+        self.close_when_workers_finished()
+
+
     def start_server(self):
         if self.server_thread is not None:
             return
@@ -158,6 +226,7 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(False)
         self.profile_combo.setEnabled(False)
         self.stop_button.setEnabled(True)
+        self.token_button.setEnabled(False)
         self.status_bar.showMessage("Starting server...")
 
         self.server_thread = QThread(self)
@@ -205,21 +274,13 @@ class MainWindow(QMainWindow):
         self.server_thread.quit()
 
 
-    def profile_thread_finished(self):
-        thread = self.profile_thread
-        self.profile_thread = None
-        self.profile_worker = None
-        if thread:
-            thread.deleteLater()
-        self.close_when_workers_finished()
-
-
     def server_thread_finished(self):
         thread = self.server_thread
-        self.start_button.setEnabled(True)
+        self.start_button.setEnabled(self.is_signed_in())
         self.profile_combo.setEnabled(True)
         self.stop_button.setEnabled(False)
         self.console_input.setEnabled(False)
+        self.token_button.setEnabled(True)
         self.server_thread = None
         self.server_worker = None
         if thread:
