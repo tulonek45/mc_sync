@@ -24,6 +24,8 @@ class MainWindow(QMainWindow):
     def __init__(self, config):
         super().__init__()
         self.config = config
+        self._closing = False
+
         self.setWindowTitle("MC Sync")
         self.resize(900, 600)
         central = QWidget()
@@ -155,6 +157,7 @@ class MainWindow(QMainWindow):
 
         self.start_button.setEnabled(False)
         self.profile_combo.setEnabled(False)
+        self.stop_button.setEnabled(True)
         self.status_bar.showMessage("Starting server...")
 
         self.server_thread = QThread(self)
@@ -175,6 +178,7 @@ class MainWindow(QMainWindow):
     def stop_server(self):
         if self.server_worker:
             self.stop_button.setEnabled(False)
+            self.console_input.setEnabled(False)
             self.server_worker.request_stop()
 
 
@@ -189,8 +193,6 @@ class MainWindow(QMainWindow):
     def update_server_status(self, status):
         self.status_bar.showMessage(status)
         self.console_input.setEnabled(status == "Server running")
-        self.stop_button.setEnabled(status == "Server running")
-
 
 
     def show_server_error(self, message):
@@ -215,9 +217,9 @@ class MainWindow(QMainWindow):
     def server_thread_finished(self):
         thread = self.server_thread
         self.start_button.setEnabled(True)
+        self.profile_combo.setEnabled(True)
         self.stop_button.setEnabled(False)
         self.console_input.setEnabled(False)
-        self.profile_combo.setEnabled(True)
         self.server_thread = None
         self.server_worker = None
         if thread:
@@ -226,17 +228,12 @@ class MainWindow(QMainWindow):
 
 
     def close_when_workers_finished(self):
-        if (getattr(self, "_closing", False) and self.server_thread is None and self.profile_thread is None):
-            self._allow_close = True
+        if self._closing:
             self.close()
 
 
     # Override closeEvent to handle graceful shutdown
     def closeEvent(self, event):
-        if getattr(self, "_allow_close", False):
-            event.accept()
-            return
-
         if self.server_thread is not None or self.profile_thread is not None:
             self._closing = True
             event.ignore()

@@ -38,7 +38,7 @@ class ServerWorker(QObject):
 
 
     def send_console(self, command):
-        if (self.manager is None or self.manager.minecraft.process is None or self.manager.minecraft.process.poll() is not None):
+        if (self.manager is None or not self.manager.minecraft.is_running()):
             self.error.emit("Cannot send command because Minecraft is not running.")
             return
 

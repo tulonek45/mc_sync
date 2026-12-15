@@ -12,7 +12,8 @@
     "api_url": "https://mcsync-e2e.kasper-tulonen.workers.dev",
     "profile": "vanilla",
     "lease_ttl": 300,
-    "lease_heartbeat": 240,
+    "lease_heartbeat": 290,
+    "startup_timeout_s": 60,
     "save_timeout_s": 120,
     "stop_timeout_s": 60
 }

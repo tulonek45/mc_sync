@@ -25,12 +25,11 @@ class ServerManager:
 
 
     def _wait_for_server(self):
-        process = self.minecraft.process
         while not self.stop_requested.is_set():
-            if self.sync_client.lease_lost.is_set() and not self.reacquire_lease():
+            if self.sync_client.lease_lost.is_set() and not self._reacquire_lease():
                 return
 
-            if process.poll() is not None:
+            if not self.minecraft.is_running():
                 return
 
             self.sync_client.lease_lost.wait(timeout=1.0)
@@ -47,22 +46,44 @@ class ServerManager:
             return False
 
 
+    def _shutdown_and_upload(self):
+        self._set_status("Stopping Minecraft...")
+        was_ready = self.minecraft.ready_event.is_set()
+        
+        if not self.minecraft.stop(flush=was_ready):
+            raise RuntimeError("Minecraft did not stop cleanly; the world will not be uploaded.")
+        
+        if not was_ready:
+            return
+        
+        if not self.sync_client.lock_acquired:
+            raise RuntimeError("The server lock was lost; the world will not be uploaded.")
+        
+        self._set_status("Uploading world...")
+        self.sync_client.upload_world(self.world_dir)
+
+
     def run(self):
         with ExitStack() as stack:
             self._set_status("Acquiring server lock...")
             self.sync_client.acquire_lock()
             stack.callback(self._set_status, "Stopped")
             stack.callback(self.sync_client.release_lock)
+            stack.callback(self._shutdown_and_upload)
+
+            if self.stop_requested.is_set():
+                return 0
 
             self._set_status("Downloading world...")
             self.sync_client.download_world(self.world_dir)
 
+            if self.stop_requested.is_set():
+                return 0
+
             self._set_status("Starting Minecraft...")
             self.minecraft.start()
-            stack.callback(self.sync_client.upload_world, self.world_dir)
-            stack.callback(self._set_status, "Uploading world...")
-            stack.callback(self.minecraft.stop)
-            stack.callback(self._set_status, "Stopping Minecraft...")
+            self._set_status("Waiting for Minecraft startup...")
+            self.minecraft.wait_until_ready()
 
             self._set_status("Server running")
             if self.minecraft.process:

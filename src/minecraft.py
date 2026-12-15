@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 
 from errors import ConfigurationError
 
@@ -14,6 +15,7 @@ class MinecraftServer:
         self.process = None
         self.input_lock = threading.Lock()
         self.saved_event = threading.Event()
+        self.ready_event = threading.Event()
 
 
     def start(self):
@@ -50,14 +52,26 @@ class MinecraftServer:
         threading.Thread(target=self._forward_console_input, daemon=True).start()
 
 
+    def _report(self, line):
+        print(line, end="")
+        if self.output_callback:
+            self.output_callback(line)
+
+    
+    def is_running(self):
+        return self.process is not None and self.process.poll() is None
+
+
     def _read_output(self):
+        ready_marker = self.config.startup_ready_marker.strip().lower()
+        save_marker = self.config.save_ready_marker.strip().lower()
         for line in self.process.stdout:
-            print(line, end="")
-            if self.output_callback:
-                self.output_callback(line)
+            self._report(line)
             lowered_line = line.lower()
-            if "saved the game" in lowered_line or "changes to the world were saved" in lowered_line:
+            if save_marker and save_marker in lowered_line:
                 self.saved_event.set()
+            if ready_marker and ready_marker in lowered_line:
+                self.ready_event.set()
 
 
     def _forward_console_input(self):
@@ -68,32 +82,79 @@ class MinecraftServer:
 
 
     def send_console(self, command):
-        if not self.process or self.process.poll() is not None:
-            return
+        if not self.is_running():
+            return False
+        if not self.ready_event.is_set():
+            return False
         with self.input_lock:
             self.process.stdin.write(command + "\n")
             self.process.stdin.flush()
+        return True
 
 
     def flush_world(self):
-        if not self.process or self.process.poll() is not None:
+        if not self.is_running():
             raise RuntimeError("Cannot flush the world because Minecraft is not running.")
         self.saved_event.clear()
-        self.send_console("save-all flush")
+        if not self.send_console("save-all flush"):
+            raise RuntimeError("Minecraft did not accept the save-all flush command.")
         if not self.saved_event.wait(timeout=self.config.save_timeout_s):
             raise RuntimeError("Timed out waiting for Minecraft to flush the world save.")
 
 
-    def stop(self):
-        if not self.process or self.process.poll() is not None:
+    def wait_until_ready(self):
+        timeout = self.config.startup_timeout_s
+        deadline = time.monotonic() + timeout
+        while not self.ready_event.is_set():
+            if not self.is_running():
+                raise RuntimeError(f"Minecraft exited before becoming ready.")
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Timed out waiting for Minecraft to become ready.")
+            self.ready_event.wait(min(1.0, remaining))
+
+
+    def _wait_for_exit(self):
+        if not self.is_running():
             return True
-        self.flush_world()
-        self.send_console("stop")
         while self.process.poll() is None:
             try:
                 self.process.wait(timeout=self.config.stop_timeout_s)
             except subprocess.TimeoutExpired:
-                self.output_callback("WARNING: Minecraft did not stop gracefully; terminating it.")
-                self.process.terminate()
+                try:
+                    self._report("WARNING: Minecraft did not stop gracefully; terminating it.")
+                    self.process.terminate()
+                    self.process.wait(timeout=self.config.stop_timeout_s)
+                except subprocess.TimeoutExpired:
+                    self._report("WARNING: Minecraft did not terminate gracefully; killing it.")
+                    self.process.kill()
 
-        return self.process.poll() is not None
+        return not self.is_running()
+
+
+    def try_flush_world(self):
+        try:
+            self.flush_world()
+            return None
+        except Exception as e:
+            return e
+
+
+    def stop(self, flush=True):
+        if not self.is_running():
+            return True
+
+        if not flush or not self.ready_event.is_set():
+            self.process.terminate()
+            return self._wait_for_exit()
+
+        flush_error = self.try_flush_world()
+        self.send_console("stop")
+        stopped = self._wait_for_exit()
+
+        if flush_error:
+            raise RuntimeError(f"World save flush failed; the world will not be uploaded: {flush_error}") from flush_error
+
+        return stopped
+

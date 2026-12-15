@@ -26,10 +26,14 @@ class ServerConfig:
     server_args: list[str] = field(default_factory=lambda: ["nogui"])
     
     lease_ttl: int = 300
-    lease_heartbeat: int = 240
+    lease_heartbeat: int = 290
 
+    startup_timeout_s: int = 120
     save_timeout_s: int = 120
     stop_timeout_s: int = 120
+
+    startup_ready_marker: str = "done"
+    save_ready_marker: str = "saved the game"
 
 
     def __post_init__(self):
