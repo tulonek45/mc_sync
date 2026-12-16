@@ -63,8 +63,8 @@ class MinecraftServer:
 
 
     def _read_output(self):
-        ready_marker = self.config.startup_ready_marker.strip().lower()
-        save_marker = self.config.save_ready_marker.strip().lower()
+        ready_marker = "done"
+        save_marker = "saved the game"
         for line in self.process.stdout:
             self._report(line)
             lowered_line = line.lower()
