@@ -1,9 +1,6 @@
 import requests
-import zipfile
 import secrets
 import threading
-import shutil
-from pathlib import Path
 from config import ServerConfig
 
 
@@ -68,55 +65,23 @@ class SyncClient:
                 self.lock_acquired = False
 
 
-    def download_world(self, world_dir: Path):
-        resp = self.s.get(f"{self.api}/profiles/{self.profile}/latest")
-        resp.raise_for_status()
-        info = resp.json()
-        if not info.get("key"):
-            return
-
-        tmp = world_dir.parent / "world_download.zip"
-        staging = world_dir.parent / "world_staging"
-        old_world = world_dir.parent / "world_old"
-
-        if staging.exists():
-            shutil.rmtree(staging)
-        if old_world.exists():
-            shutil.rmtree(old_world)
-
-        with requests.get(info["url"], stream=True, timeout=60) as r:
-            r.raise_for_status()
-            with open(tmp, "wb") as f:
-                for chunk in r.iter_content(1 << 20):
-                    f.write(chunk)
-
-        with zipfile.ZipFile(tmp) as z:
-            z.extractall(staging)
-
-        if world_dir.exists():
-            world_dir.rename(old_world)
-        staging.rename(world_dir)
-        tmp.unlink(missing_ok=True)
-        if old_world.exists():
-            shutil.rmtree(old_world)
+    def get_profile(self) -> dict:
+        r = self.s.get(f"{self.api}/profiles/{self.profile}/profile", timeout=10)
+        r.raise_for_status()
+        return r.json()
 
 
-    def upload_world(self, world_dir: Path):
-        zip_path = world_dir.parent / "world_upload.zip"
-        try:
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-                for p in world_dir.rglob("*"):
-                    if p.is_file() and p.name != "session.lock":
-                        z.write(p, p.relative_to(world_dir))
+    def get_world_download(self) -> dict:
+        r = self.s.get(f"{self.api}/profiles/{self.profile}/latest")
+        r.raise_for_status()
+        return r.json()
 
-            resp = self.s.get(f"{self.api}/profiles/{self.profile}/upload-url")
-            resp.raise_for_status()
-            up = resp.json()
 
-            with open(zip_path, "rb") as f:
-                r = requests.put(up["url"], data=f, timeout=3600)
-                r.raise_for_status()
+    def get_world_upload(self) -> dict:
+        r = self.s.get(f"{self.api}/profiles/{self.profile}/upload-url")
+        r.raise_for_status()
+        return r.json()
 
-            self.s.post(f"{self.api}/profiles/{self.profile}/commit", json={"key": up["key"]}).raise_for_status()
-        finally:
-            zip_path.unlink(missing_ok=True)
+
+    def commit_world(self, key):
+        self.s.post(f"{self.api}/profiles/{self.profile}/commit", json={"key": key}).raise_for_status()
