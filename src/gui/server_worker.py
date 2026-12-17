@@ -22,15 +22,20 @@ class ServerWorker(QObject):
 
     @Slot()
     def start_server(self):
+        exit_code = 1
         try:
             self.manager = ServerManager(self.config, output_callback=self.output.emit, status_callback=self.status.emit, allow_downloads=self.allow_downloads)
             if self.stop_requested.is_set():
                 self.manager.stop()
             exit_code = self.manager.run()
-            self.finished.emit(exit_code)
         except Exception as exc:
             self.error.emit(str(exc))
-            self.finished.emit(1)
+        finally:
+            if self.manager is not None:
+                self.manager.minecraft.output_callback = None
+                self.manager.status_callback = None
+                self.manager = None
+            self.finished.emit(exit_code)
 
 
     def request_stop(self):
@@ -46,4 +51,3 @@ class ServerWorker(QObject):
 
         self.manager.minecraft.send_console(command)
         self.output.emit(f"> {command}")
-

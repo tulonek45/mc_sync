@@ -120,7 +120,8 @@ class ServerManager:
 
 
     def _ensure_server_jar(self):
-        if self.config.jar_path.is_file():
+        jar_path = self.config.jar_path
+        if jar_path and jar_path.is_file():
             return
         if not self.allow_downloads:
             raise RuntimeError("The server JAR is missing; allow the download before starting the server.")

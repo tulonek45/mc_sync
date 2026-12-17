@@ -14,6 +14,7 @@ class MinecraftServer:
         self.output_callback = output_callback
         self.java = str(self.config.jre_path)
         self.process = None
+        self.output_thread = None
         self.input_lock = threading.Lock()
         self.saved_event = threading.Event()
         self.ready_event = threading.Event()
@@ -49,8 +50,8 @@ class MinecraftServer:
             bufsize=1,
         )
 
-        threading.Thread(target=self._read_output, daemon=True).start()
-        threading.Thread(target=self._forward_console_input, daemon=True).start()
+        self.output_thread = threading.Thread(target=self._read_output, daemon=True)
+        self.output_thread.start()
 
 
     def _report(self, line: str):
@@ -73,13 +74,6 @@ class MinecraftServer:
                 self.saved_event.set()
             if ready_marker and ready_marker in lowered_line:
                 self.ready_event.set()
-
-
-    def _forward_console_input(self):
-        for line in sys.stdin:
-            if self.process and self.process.poll() is None:
-                command = line.rstrip("\r\n")
-                self.send_console(command)
 
 
     def send_console(self, command: str) -> bool:
@@ -126,14 +120,25 @@ class MinecraftServer:
             except subprocess.TimeoutExpired:
                 self._report("WARNING: Minecraft did not terminate gracefully; killing it.")
                 self.process.kill()
+                self.process.wait()
+
+
+    def _join_output_thread(self):
+        if self.output_thread is not None:
+            self.output_thread.join(timeout=self.config.stop_timeout_s)
+            if self.output_thread.is_alive():
+                self._report("WARNING: Minecraft output reader did not stop after the process exited.")
 
 
     def stop(self, flush: bool = True):
         if not self.is_running():
+            self._join_output_thread()
             return
+        
         if not flush or not self.ready_event.is_set():
             self.process.terminate()
             self._wait_for_exit()
+            self._join_output_thread()
             return
         
         try:
@@ -146,3 +151,4 @@ class MinecraftServer:
         
         self.send_console("stop")
         self._wait_for_exit()
+        self._join_output_thread()

@@ -136,12 +136,9 @@ class MainWindow(QMainWindow):
         self.profile_worker.profiles_error.connect(self.profile_error)
         self.profile_worker.whoami_loaded.connect(self.whoami_success)
         self.profile_worker.whoami_error.connect(self.whoami_error)
-        self.profile_worker.profiles_loaded.connect(self.profile_thread.quit)
-        self.profile_worker.profiles_error.connect(self.profile_thread.quit)
-        self.profile_worker.whoami_loaded.connect(self.profile_thread.quit)
-        self.profile_worker.whoami_error.connect(self.profile_thread.quit)
+        self.profile_worker.finished.connect(self.profile_worker.deleteLater)
+        self.profile_worker.finished.connect(self.profile_thread.quit)
         self.profile_thread.finished.connect(self.profile_thread_finished)
-        self.profile_thread.finished.connect(self.profile_worker.deleteLater)
         self.profile_thread.start()
 
 
@@ -242,8 +239,9 @@ class MainWindow(QMainWindow):
         self.server_worker.status.connect(self.update_server_status)
         self.server_worker.error.connect(self.show_server_error)
         self.server_worker.finished.connect(self.server_finished)
+        self.server_worker.finished.connect(self.server_worker.deleteLater)
+        self.server_worker.finished.connect(self.server_thread.quit)
         self.server_thread.finished.connect(self.server_thread_finished)
-        self.server_thread.finished.connect(self.server_worker.deleteLater)
 
         self.server_thread.start()
 
@@ -275,7 +273,6 @@ class MainWindow(QMainWindow):
 
     def server_finished(self, exit_code):
         self.status_bar.showMessage("Stopped" if exit_code == 0 else "Server stopped with an error")
-        self.server_thread.quit()
 
 
     def server_thread_finished(self):
