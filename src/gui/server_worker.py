@@ -12,9 +12,10 @@ class ServerWorker(QObject):
     finished = Signal(int)
 
 
-    def __init__(self, config: ServerConfig):
+    def __init__(self, config: ServerConfig, allow_downloads: bool = False):
         super().__init__()
         self.config = config
+        self.allow_downloads = allow_downloads
         self.manager = None
         self.stop_requested = threading.Event()
 
@@ -22,7 +23,7 @@ class ServerWorker(QObject):
     @Slot()
     def start_server(self):
         try:
-            self.manager = ServerManager(self.config, output_callback=self.output.emit, status_callback=self.status.emit)
+            self.manager = ServerManager(self.config, output_callback=self.output.emit, status_callback=self.status.emit, allow_downloads=self.allow_downloads)
             if self.stop_requested.is_set():
                 self.manager.stop()
             exit_code = self.manager.run()

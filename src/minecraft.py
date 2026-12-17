@@ -20,17 +20,17 @@ class MinecraftServer:
 
 
     def start(self):
-        jar = self.config.server_path / self.config.jar_name
-        if not jar.is_file():
+        if not self.config.jar_path.is_file():
             raise ConfigurationError("Server jar file not found.")
 
+        self.java = str(self.config.jre_path)
         command = [
             self.java, 
             f"-Xms{self.config.min_ram}", 
             f"-Xmx{self.config.max_ram}",
             *self.config.jvm_args,
             "-jar",
-            self.config.jar_name,
+            self.config.jar_path,
             *self.config.server_args
         ]
 
@@ -38,7 +38,7 @@ class MinecraftServer:
 
         self.process = subprocess.Popen(
             command,
-            cwd=self.config.server_path,
+            cwd=self.config.server_dir,
             env=environment,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

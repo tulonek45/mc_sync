@@ -150,8 +150,7 @@ class MainWindow(QMainWindow):
         self.profile_combo.clear()
         if profiles:
             self.profile_combo.addItems([profile.get("name") for profile in profiles])
-            self.config.add_profiles([ProfileConfig(**profile) for profile in profiles])
-            self.config.save_to_json(self.config_path)
+            self.config.add_profiles([ProfileConfig.from_dict(profile) for profile in profiles])
         index = self.profile_combo.findText(self.config.profile)
         if index >= 0:
             self.profile_combo.setCurrentIndex(index)
@@ -210,7 +209,6 @@ class MainWindow(QMainWindow):
             return
 
         self.config.switch_profile(profile)
-        self.config.save_to_json(self.config_path)
         self.status_bar.showMessage(f"Profile switched to {profile}")
 
 
@@ -236,7 +234,7 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage("Starting server...")
 
         self.server_thread = QThread(self)
-        self.server_worker = ServerWorker(self.config)
+        self.server_worker = ServerWorker(self.config, allow_downloads=True)
         self.server_worker.moveToThread(self.server_thread)
 
         self.server_thread.started.connect(self.server_worker.start_server)
@@ -307,6 +305,6 @@ class MainWindow(QMainWindow):
             if self.server_thread is not None:
                 self.stop_server()
             return
-
+        
+        self.config.save_to_json(self.config_path)
         event.accept()
-

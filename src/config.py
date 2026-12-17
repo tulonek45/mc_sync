@@ -42,6 +42,21 @@ def expand_path(value: str | Path) -> Path:
     return Path(s).expanduser().resolve()
 
 
+def find_java(start_dir: Path) -> Path:
+    executable = "java.exe" if sys.platform == "win32" else "java"
+    candidates = sorted(
+        path.resolve() for path in start_dir.rglob("*")
+            if path.name.lower() == executable 
+            and path.is_file() 
+            and os.access(path, os.X_OK)
+    )
+    if not candidates:
+        raise RuntimeError("No java executable found.")
+    if len(candidates) > 1:
+        raise RuntimeError(f"Too many executables found.")
+    return candidates[0]
+
+
 DEFAULT_CONFIG_PATH = expand_path("${DATA_DIR}") / "McSync" / "server_config.json"
 
 
@@ -51,8 +66,10 @@ class ProfileConfig:
     type: str = None
     java_version: str = None
     mc_version: str = None
+    version: int = None
+    jre_path: Path | None = None
 
-    jre_dir: Path = "${DATA_DIR}/McSync/runtimes"
+    runtime_dir: Path = "${DATA_DIR}/McSync/runtimes"
     world_name: str = "world"
     jar_name: str = "server.jar"
     min_ram: str = "1024M"
@@ -61,17 +78,21 @@ class ProfileConfig:
     server_args: list[str] = field(default_factory=lambda: ["nogui"])
 
 
-    @property
-    def jre_path(self) -> Path:
-        return self.jre_dir / f"java-{self.java_version}" / "bin" / "java"
-    
+    @classmethod
+    def from_dict(cls, dict: dict) -> "ProfileConfig":
+        return ProfileConfig(**dict)
+
 
     def __post_init__(self):
-        self.jre_dir = expand_path(self.jre_dir)
+        self.runtime_dir = expand_path(self.runtime_dir)
+        if self.jre_path:
+            self.jre_path = expand_path(self.jre_path)
         self.validate()
 
 
     def validate(self):
+        if self.version and (not isinstance(self.version, int) or self.version <= 0):
+            raise ConfigurationError("version must be a positive integer")
         if not self.name or not str(self.name).strip():
             raise ConfigurationError("name must be a non-empty string")
         if not self.type or not str(self.type).strip():
@@ -80,14 +101,14 @@ class ProfileConfig:
             raise ConfigurationError("java_version must be a non-empty string")
         if not self.mc_version or not str(self.mc_version).strip():
             raise ConfigurationError("mc_version must be a non-empty string")
-        if not self.jre_dir or not isinstance(self.jre_dir, Path):
-            raise ConfigurationError("jre_dir must be a proper path")
+        if not self.runtime_dir or not isinstance(self.runtime_dir, Path):
+            raise ConfigurationError("runtime_dir must be a proper path")
+        if self.jre_path is not None and not isinstance(self.jre_path, Path):
+            raise ConfigurationError("jre_path must be a proper path")
         if not self.world_name or not str(self.world_name).strip():
             raise ConfigurationError("world_name must be a non-empty string")
         if not self.jar_name or not str(self.jar_name).strip():
             raise ConfigurationError("jar_name must be a non-empty string")
-        if not str(self.jre_path).strip():
-            raise ConfigurationError("jre_path must be specified")
         if not isinstance(self.jvm_args, list) or not all(isinstance(a, str) for a in self.jvm_args):
             raise ConfigurationError("jvm_args must be a list of strings")
         if not isinstance(self.server_args, list) or not all(isinstance(a, str) for a in self.server_args):
@@ -97,8 +118,11 @@ class ProfileConfig:
 
 
 @dataclass
-class BaseConfig:
-    prod_env: bool = False
+class ServerConfig:
+    profile: str = None
+    profiles: dict[str, ProfileConfig | None] = field(default_factory=dict)
+
+    prod_env: bool = True
     prod_api: str = "https://mcsync.kasper-tulonen.workers.dev"
     test_api: str = "https://mcsync-e2e.kasper-tulonen.workers.dev"
     data_path: Path = Path("${DATA_DIR}") / "McSync"
@@ -108,24 +132,28 @@ class BaseConfig:
     save_timeout_s: int = 120
     stop_timeout_s: int = 120
 
-
-@dataclass
-class ServerConfig(BaseConfig):
-    profile: str = None
-    profiles: dict[str, ProfileConfig | None] = field(default_factory=dict)
-
-
     @property
     def api_url(self) -> str:
         return self.prod_api if self.prod_env else self.test_api
 
-
     @property
-    def server_path(self) -> Path:
+    def server_dir(self) -> Path:
         if not self.profile:
             raise ConfigurationError("No profile selected")
         return self.data_path / self.profile
+
+    @property
+    def jar_path(self) -> Path:
+        return self.server_dir / self.jar_name
+
+    @property
+    def jre_install_dir(self) -> Path:
+        return self.runtime_dir / f"java-{self.java_version}"
     
+    @property
+    def world_dir(self) -> Path:
+        return self.server_dir / self.world_name
+
 
     def __post_init__(self):
         self.data_path = expand_path(self.data_path)
@@ -133,7 +161,15 @@ class ServerConfig(BaseConfig):
 
 
     def __getattr__(self, name: str):
+        if not self.profile:
+            raise ConfigurationError("No profile selected")
         return getattr(self.profiles[self.profile], name)
+
+
+    def set_jre_path(self):
+        if not self.profile:
+            raise ConfigurationError("No profile selected")
+        self.profiles[self.profile].jre_path = find_java(self.jre_install_dir)
 
 
     def add_profiles(self, profiles: list[ProfileConfig]):
@@ -159,8 +195,11 @@ class ServerConfig(BaseConfig):
         payload.pop("api_url", None)
         payload["data_path"] = str(self.data_path)
         for prof_data in payload.get("profiles", {}).values():
-            if isinstance(prof_data, dict) and "jre_dir" in prof_data:
-                prof_data["jre_dir"] = str(prof_data["jre_dir"])
+            if isinstance(prof_data, dict):
+                if isinstance(prof_data.get("runtime_dir"), Path):
+                    prof_data["runtime_dir"] = str(prof_data["runtime_dir"])
+                if isinstance(prof_data.get("jre_path"), Path):
+                    prof_data["jre_path"] = str(prof_data["jre_path"])
         return payload
 
 
