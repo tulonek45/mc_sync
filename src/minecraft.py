@@ -4,11 +4,12 @@ import sys
 import threading
 import time
 
+from config import ServerConfig
 from errors import ConfigurationError
 
 
 class MinecraftServer:
-    def __init__(self, config, output_callback=None):
+    def __init__(self, config: ServerConfig, output_callback: callable = None):
         self.config = config
         self.output_callback = output_callback
         self.java = str(self.config.jre_path)
@@ -52,13 +53,13 @@ class MinecraftServer:
         threading.Thread(target=self._forward_console_input, daemon=True).start()
 
 
-    def _report(self, line):
+    def _report(self, line: str):
         print(line, end="")
         if self.output_callback:
             self.output_callback(line)
 
     
-    def is_running(self):
+    def is_running(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
 
@@ -81,7 +82,7 @@ class MinecraftServer:
                 self.send_console(command)
 
 
-    def send_console(self, command):
+    def send_console(self, command: str) -> bool:
         if not self.is_running():
             return False
         if not self.ready_event.is_set():
@@ -115,42 +116,33 @@ class MinecraftServer:
 
 
     def _wait_for_exit(self):
-        while self.is_running():
+        try:
+            self.process.wait(timeout=self.config.stop_timeout_s)
+        except subprocess.TimeoutExpired:
             try:
+                self._report("WARNING: Minecraft did not stop gracefully; terminating it.")
+                self.process.terminate()
                 self.process.wait(timeout=self.config.stop_timeout_s)
             except subprocess.TimeoutExpired:
-                try:
-                    self._report("WARNING: Minecraft did not stop gracefully; terminating it.")
-                    self.process.terminate()
-                    self.process.wait(timeout=self.config.stop_timeout_s)
-                except subprocess.TimeoutExpired:
-                    self._report("WARNING: Minecraft did not terminate gracefully; killing it.")
-                    self.process.kill()
-        return True
+                self._report("WARNING: Minecraft did not terminate gracefully; killing it.")
+                self.process.kill()
 
 
-    def try_flush_world(self):
-        try:
-            self.flush_world()
-            return None
-        except Exception as e:
-            return e
-
-
-    def stop(self, flush=True):
+    def stop(self, flush: bool = True):
         if not self.is_running():
-            return True
-
+            return
         if not flush or not self.ready_event.is_set():
             self.process.terminate()
-            return self._wait_for_exit()
-
-        flush_error = self.try_flush_world()
+            self._wait_for_exit()
+            return
+        
+        try:
+            self.flush_world()
+        except Exception as e:
+            self._report(f"WARNING: World save flush failed: {e}")
+            self.process.terminate()
+            self._wait_for_exit()
+            raise RuntimeError(f"World save flush failed; the world will not be uploaded: {e}") from e
+        
         self.send_console("stop")
-        stopped = self._wait_for_exit()
-
-        if flush_error:
-            raise RuntimeError(f"World save flush failed; the world will not be uploaded: {flush_error}") from flush_error
-
-        return stopped
-
+        self._wait_for_exit()

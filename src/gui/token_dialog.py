@@ -5,10 +5,11 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QVBoxLayout,
+    QWidget,
 )
 
 class TokenDialog(QDialog):
-    def __init__(self, parent=None, is_initial=False):
+    def __init__(self, parent: QWidget | None = None, is_initial: bool = False):
         super().__init__(parent)
         self.setWindowTitle("API token required" if is_initial else "Update API token")
         self.setMinimumWidth(380)
@@ -26,11 +27,13 @@ class TokenDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+
     def _validate_and_accept(self):
         if not self.token_input.text().strip():
             QMessageBox.warning(self, "Invalid Token", "Token cannot be empty.")
             return
         self.accept()
+
 
     def get_token_value(self):
         return self.token_input.text().strip()

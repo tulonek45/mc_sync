@@ -1,4 +1,5 @@
 from PySide6.QtCore import QThread, QTimer
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -17,13 +18,15 @@ from PySide6.QtWidgets import (
 from gui.server_worker import ServerWorker
 from gui.profile_worker import ProfileWorker
 from gui.token_dialog import TokenDialog
+from config import ProfileConfig, ServerConfig
 import credentials
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, config):
+    def __init__(self, config_path: str):
         super().__init__()
-        self.config = config
+        self.config_path = config_path
+        self.config = ServerConfig.load_from_json(config_path)
         self._signed_in_id = None
         self._closing = False
 
@@ -91,7 +94,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self.initialize_session)
 
 
-    def is_signed_in(self):
+    def is_signed_in(self) -> bool:
         return self._signed_in_id is not None
 
 
@@ -103,7 +106,7 @@ class MainWindow(QMainWindow):
         self.load_profiles()
 
 
-    def prompt_for_token(self, is_initial=False):
+    def prompt_for_token(self, is_initial: bool = False) -> bool:
         if self.server_worker is not None:
             QMessageBox.warning(self, "Server Running", "Stop the server before updating the token.")
             return False
@@ -142,11 +145,13 @@ class MainWindow(QMainWindow):
         self.profile_thread.start()
 
 
-    def profile_success(self, profiles):
+    def profile_success(self, profiles: list[dict]):
         self.profile_combo.blockSignals(True)
         self.profile_combo.clear()
         if profiles:
-            self.profile_combo.addItems(profiles)
+            self.profile_combo.addItems([profile.get("name") for profile in profiles])
+            self.config.add_profiles([ProfileConfig(**profile) for profile in profiles])
+            self.config.save_to_json(self.config_path)
         index = self.profile_combo.findText(self.config.profile)
         if index >= 0:
             self.profile_combo.setCurrentIndex(index)
@@ -156,7 +161,7 @@ class MainWindow(QMainWindow):
         self.profile_combo.blockSignals(False)
 
 
-    def profile_error(self, message):
+    def profile_error(self, message: str):
         self.profile_combo.blockSignals(True)
         self.profile_combo.clear()
         self.profile_combo.addItem(self.config.profile)
@@ -170,7 +175,7 @@ class MainWindow(QMainWindow):
         self.profile_combo.blockSignals(False)
 
 
-    def whoami_success(self, identity):
+    def whoami_success(self, identity: dict):
         self._signed_in_id = identity.get("id") or "unknown"
         display_name = identity.get("name") or "unknown"
         self.whoami_label.setText(f"Signed in as: {display_name}")
@@ -178,7 +183,7 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(True)
 
 
-    def whoami_error(self, message):
+    def whoami_error(self, message: str):
         credentials.clear_token()
         self.clear_whoami()
         QMessageBox.warning(self, "Authorization error", f"Could not load account information:\n{message}")
@@ -192,7 +197,7 @@ class MainWindow(QMainWindow):
         self.clear_profiles()
 
 
-    def switch_profile(self, profile):
+    def switch_profile(self, profile: str):
         if not profile or profile == self.config.profile:
             return
         if self.server_worker is not None:
@@ -204,7 +209,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Server Running", "Stop the server before switching profiles.")
             return
 
-        self.config.profile = profile
+        self.config.switch_profile(profile)
+        self.config.save_to_json(self.config_path)
         self.status_bar.showMessage(f"Profile switched to {profile}")
 
 
@@ -259,12 +265,12 @@ class MainWindow(QMainWindow):
                 self.server_worker.send_console(command)
 
 
-    def update_server_status(self, status):
+    def update_server_status(self, status: str):
         self.status_bar.showMessage(status)
         self.console_input.setEnabled(status == "Server running")
 
 
-    def show_server_error(self, message):
+    def show_server_error(self, message: str):
         self.console.appendPlainText(f"Error: {message}")
         QMessageBox.critical(self, "Server Error", message)
 
@@ -294,7 +300,7 @@ class MainWindow(QMainWindow):
 
 
     # Override closeEvent to handle graceful shutdown
-    def closeEvent(self, event):
+    def closeEvent(self, event: QCloseEvent):
         if self.server_thread is not None or self.profile_thread is not None:
             self._closing = True
             event.ignore()

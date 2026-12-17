@@ -3,11 +3,12 @@ import zipfile
 import secrets
 import threading
 import shutil
-import sys
+from pathlib import Path
+from config import ServerConfig
 
 
 class SyncClient:
-    def __init__(self, token, config):
+    def __init__(self, token: str, config: ServerConfig):
         self.config = config
         self.api = self.config.api_url
         self.profile = self.config.profile
@@ -21,7 +22,7 @@ class SyncClient:
 
 
     def acquire_lock(self):
-        r = self.s.post(f"{self.api}/p/{self.profile}/lock", json={"ttl": self.config.lease_ttl})
+        r = self.s.post(f"{self.api}/profiles/{self.profile}/lock", json={"ttl": self.config.lease_ttl})
         if r.status_code == 409:
             raise RuntimeError(f"World is already hosted by {r.json().get('holder')}")
         r.raise_for_status()
@@ -32,30 +33,23 @@ class SyncClient:
         self._hb.start()
 
 
-    def whoami(self):
+    def whoami(self) -> dict:
         r = self.s.get(f"{self.api}/me", timeout=10)
         r.raise_for_status()
         return r.json()
 
 
-    def list_profiles(self):
+    def list_profiles(self) -> list[dict]:
         r = self.s.get(f"{self.api}/profiles", timeout=10)
         r.raise_for_status()
         data = r.json()
-        profiles = data.get("profiles") or []
-        names = []
-        for profile in profiles:
-            name = profile.get("name")
-            if name:
-                names.append(str(name))
-
-        return list(dict.fromkeys(names))
+        return data.get("profiles") or []
 
 
     def _heartbeat(self):
         while not self._stop.wait(self.config.lease_heartbeat):
             try:
-                r = self.s.post(f"{self.api}/p/{self.profile}/heartbeat", timeout=10)
+                r = self.s.post(f"{self.api}/profiles/{self.profile}/heartbeat", timeout=10)
                 r.raise_for_status()
             except requests.RequestException:
                 self.lock_acquired = False
@@ -69,13 +63,13 @@ class SyncClient:
             self._hb.join()
         if self.lock_acquired:
             try:
-                self.s.post(f"{self.api}/p/{self.profile}/release", timeout=10)
+                self.s.post(f"{self.api}/profiles/{self.profile}/release", timeout=10)
             finally:
                 self.lock_acquired = False
 
 
-    def download_world(self, world_dir):
-        resp = self.s.get(f"{self.api}/p/{self.profile}/latest")
+    def download_world(self, world_dir: Path):
+        resp = self.s.get(f"{self.api}/profiles/{self.profile}/latest")
         resp.raise_for_status()
         info = resp.json()
         if not info.get("key"):
@@ -107,7 +101,7 @@ class SyncClient:
             shutil.rmtree(old_world)
 
 
-    def upload_world(self, world_dir):
+    def upload_world(self, world_dir: Path):
         zip_path = world_dir.parent / "world_upload.zip"
         try:
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -115,7 +109,7 @@ class SyncClient:
                     if p.is_file() and p.name != "session.lock":
                         z.write(p, p.relative_to(world_dir))
 
-            resp = self.s.get(f"{self.api}/p/{self.profile}/upload-url")
+            resp = self.s.get(f"{self.api}/profiles/{self.profile}/upload-url")
             resp.raise_for_status()
             up = resp.json()
 
@@ -123,6 +117,6 @@ class SyncClient:
                 r = requests.put(up["url"], data=f, timeout=3600)
                 r.raise_for_status()
 
-            self.s.post(f"{self.api}/p/{self.profile}/commit", json={"key": up["key"]}).raise_for_status()
+            self.s.post(f"{self.api}/profiles/{self.profile}/commit", json={"key": up["key"]}).raise_for_status()
         finally:
             zip_path.unlink(missing_ok=True)

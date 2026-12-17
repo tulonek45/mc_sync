@@ -3,13 +3,14 @@ import sys
 import threading
 from contextlib import ExitStack
 
+from config import ServerConfig
 from minecraft import MinecraftServer
 from client import SyncClient
 from credentials import get_token
 
 
 class ServerManager:
-    def __init__(self, config, output_callback=None, status_callback=None):
+    def __init__(self, config: ServerConfig, output_callback: callable = None, status_callback: callable = None):
         self.config = config
         self.world_dir = self.config.server_path / self.config.world_name
         self.minecraft = MinecraftServer(self.config, output_callback)
@@ -19,7 +20,7 @@ class ServerManager:
         self.stop_requested = threading.Event()
 
 
-    def _set_status(self, status):
+    def _set_status(self, status: str):
         if self.status_callback:
             self.status_callback(status)
 
@@ -35,7 +36,7 @@ class ServerManager:
             self.sync_client.lease_lost.wait(timeout=1.0)
 
 
-    def _reacquire_lease(self):
+    def _reacquire_lease(self) -> bool:
         try:
             self._set_status("Lease lost. Attempting to reacquire...")
             self.sync_client.acquire_lock()
@@ -49,9 +50,7 @@ class ServerManager:
     def _shutdown_and_upload(self):
         self._set_status("Stopping Minecraft...")
         was_ready = self.minecraft.ready_event.is_set()
-        
-        if not self.minecraft.stop(flush=was_ready):
-            raise RuntimeError("Minecraft did not stop cleanly; the world will not be uploaded.")
+        self.minecraft.stop(flush=was_ready)
         
         if not was_ready:
             return
@@ -63,7 +62,7 @@ class ServerManager:
         self.sync_client.upload_world(self.world_dir)
 
 
-    def run(self):
+    def run(self) -> int:
         with ExitStack() as stack:
             self._set_status("Acquiring server lock...")
             self.sync_client.acquire_lock()

@@ -1,16 +1,17 @@
 from PySide6.QtCore import QObject, Signal
 from client import SyncClient
+from config import ServerConfig
 from credentials import get_token
 
 
 class ProfileWorker(QObject):
     profiles_loaded = Signal(list)
     profiles_error = Signal(str)
-    whoami_loaded = Signal(object)
+    whoami_loaded = Signal(dict)
     whoami_error = Signal(str)
 
 
-    def __init__(self, config):
+    def __init__(self, config: ServerConfig):
         super().__init__()
         self.config = config
 

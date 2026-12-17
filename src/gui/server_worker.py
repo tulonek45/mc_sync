@@ -1,6 +1,7 @@
 import threading
 
 from PySide6.QtCore import QObject, Slot, Signal
+from config import ServerConfig
 from manager import ServerManager
 
 
@@ -11,7 +12,7 @@ class ServerWorker(QObject):
     finished = Signal(int)
 
 
-    def __init__(self, config):
+    def __init__(self, config: ServerConfig):
         super().__init__()
         self.config = config
         self.manager = None
@@ -37,7 +38,7 @@ class ServerWorker(QObject):
             self.manager.stop()
 
 
-    def send_console(self, command):
+    def send_console(self, command: str):
         if (self.manager is None or not self.manager.minecraft.is_running()):
             self.error.emit("Cannot send command because Minecraft is not running.")
             return

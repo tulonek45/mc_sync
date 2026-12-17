@@ -7,34 +7,31 @@ import os
 import sys
 
 
-_RAM_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([MGmg])$")
+_RAM_RE = re.compile(r"^\d+(?:\.\d+)?\s*[mM]$")
 
 
-def _parse_ram_to_mb(value, field_name) -> float:
+def _parse_ram(value: str, field_name: str) -> float:
     if not isinstance(value, str) or not value.strip():
-        raise ConfigurationError(f"{field_name} must be a non-empty size string like '2G' or '512M'.")
+        raise ConfigurationError(f"{field_name} must be a non-empty size string like '1024M'.")
     match = _RAM_RE.match(value.strip())
     if not match:
-        raise ConfigurationError(f"{field_name} has invalid format {value!r}; expected something like '1024M' or '1G'.")
-    amount = float(match.group(1))
-    unit = match.group(2).upper()
+        raise ConfigurationError(f"{field_name} has invalid format {value!r}; expected something like '1024M'.")
+    amount = float(match.group(0)[:-1].strip())
     if amount <= 0:
         raise ConfigurationError(f"{field_name} must be greater than 0.")
-    if unit == "M":
-        return amount
-    return amount * 1024.0
+    return amount
 
 
-def default_data_dir():
+def default_data_dir() -> Path:
     platform = sys.platform
     if platform == "win32":
         return Path.home() / "AppData" / "Local"
     if platform == "darwin":
         return Path.home() / "Library" / "Application Support"
-    return Path.home() / ".local" / "share"
+    raise ConfigurationError(f"Unsupported platform: {platform}")
 
 
-def expand_path(value):
+def expand_path(value: str | Path) -> Path:
     macros = { 
         "${DATA_DIR}": str(default_data_dir())
     }
@@ -50,20 +47,41 @@ DEFAULT_CONFIG_PATH = expand_path("${DATA_DIR}") / "McSync" / "server_config.jso
 
 @dataclass
 class ProfileConfig:
-    jre_path: str
+    name: str = None
+    type: str = None
+    java_version: str = None
+    mc_version: str = None
+
+    jre_dir: Path = "${DATA_DIR}/McSync/runtimes"
     world_name: str = "world"
     jar_name: str = "server.jar"
-    min_ram: str = "1G"
-    max_ram: str = "4G"
+    min_ram: str = "1024M"
+    max_ram: str = "4096M"
     jvm_args: list[str] = field(default_factory=list)
     server_args: list[str] = field(default_factory=lambda: ["nogui"])
 
+
+    @property
+    def jre_path(self) -> Path:
+        return self.jre_dir / f"java-{self.java_version}" / "bin" / "java"
+    
+
     def __post_init__(self):
-        self.jre_path = expand_path(self.jre_path)
+        self.jre_dir = expand_path(self.jre_dir)
         self.validate()
 
 
     def validate(self):
+        if not self.name or not str(self.name).strip():
+            raise ConfigurationError("name must be a non-empty string")
+        if not self.type or not str(self.type).strip():
+            raise ConfigurationError("type must be a non-empty string")
+        if not self.java_version or not str(self.java_version).strip():
+            raise ConfigurationError("java_version must be a non-empty string")
+        if not self.mc_version or not str(self.mc_version).strip():
+            raise ConfigurationError("mc_version must be a non-empty string")
+        if not self.jre_dir or not isinstance(self.jre_dir, Path):
+            raise ConfigurationError("jre_dir must be a proper path")
         if not self.world_name or not str(self.world_name).strip():
             raise ConfigurationError("world_name must be a non-empty string")
         if not self.jar_name or not str(self.jar_name).strip():
@@ -74,10 +92,8 @@ class ProfileConfig:
             raise ConfigurationError("jvm_args must be a list of strings")
         if not isinstance(self.server_args, list) or not all(isinstance(a, str) for a in self.server_args):
             raise ConfigurationError("server_args must be a list of strings")
-        min_mb = _parse_ram_to_mb(self.min_ram, "min_ram")
-        max_mb = _parse_ram_to_mb(self.max_ram, "max_ram")
-        if min_mb > max_mb:
-            raise ConfigurationError(f"min_ram ({self.min_ram}) cannot exceed max_ram ({self.max_ram})")
+        if _parse_ram(self.min_ram, "min_ram") > _parse_ram(self.max_ram, "max_ram"):
+            raise ConfigurationError("min_ram cannot be greater than max_ram")
 
 
 @dataclass
@@ -100,12 +116,12 @@ class ServerConfig(BaseConfig):
 
 
     @property
-    def api_url(self):
+    def api_url(self) -> str:
         return self.prod_api if self.prod_env else self.test_api
 
 
     @property
-    def server_path(self):
+    def server_path(self) -> Path:
         if not self.profile:
             raise ConfigurationError("No profile selected")
         return self.data_path / self.profile
@@ -116,38 +132,26 @@ class ServerConfig(BaseConfig):
         self.validate()
 
 
-    def __getattr__(self, name):
-        if name not in {profile_field.name for profile_field in fields(ProfileConfig)}:
-            raise AttributeError(name)
-        profile = self.__dict__.get("profile")
-        profiles = self.__dict__.get("profiles", {})
-        if not profile:
-            raise ConfigurationError("No profile selected")
-        if profile not in profiles:
-            raise ConfigurationError(f"Selected profile '{profile}' does not exist")
-        profile_config = profiles[profile]
-        if profile_config is None:
-            raise ConfigurationError(f"Profile '{profile}' has no local settings configured")
-        return getattr(profile_config, name)
+    def __getattr__(self, name: str):
+        return getattr(self.profiles[self.profile], name)
 
 
-    def add_profile(self, name, profile):
-        if name in self.profiles:
-            return
-        self.profiles[name] = profile
+    def add_profiles(self, profiles: list[ProfileConfig]):
+        for profile in profiles:
+            if profile.name in self.profiles:
+                continue
+            self.profiles[profile.name] = profile
         if not self.profile:
-            self.profile = name
-        self.save_to_json()
+            self.profile = profiles[0].name
 
 
-    def switch_profile(self, name):
+    def switch_profile(self, name: str):
         if name not in self.profiles:
             raise ConfigurationError(f"Profile '{name}' does not exist")
         profile = self.profiles[name]
         if profile is not None:
             profile.validate()
         self.profile = name
-        self.save_to_json()
 
 
     def to_dict(self) -> dict:
@@ -155,12 +159,12 @@ class ServerConfig(BaseConfig):
         payload.pop("api_url", None)
         payload["data_path"] = str(self.data_path)
         for prof_data in payload.get("profiles", {}).values():
-            if isinstance(prof_data, dict) and "jre_path" in prof_data:
-                prof_data["jre_path"] = str(prof_data["jre_path"])
+            if isinstance(prof_data, dict) and "jre_dir" in prof_data:
+                prof_data["jre_dir"] = str(prof_data["jre_dir"])
         return payload
 
 
-    def save_to_json(self, path = DEFAULT_CONFIG_PATH):
+    def save_to_json(self, path: Path = DEFAULT_CONFIG_PATH) -> Path:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(self.to_dict(), indent=4), encoding="utf-8")
@@ -170,7 +174,7 @@ class ServerConfig(BaseConfig):
 
 
     @classmethod
-    def load_from_json(cls, path = DEFAULT_CONFIG_PATH):
+    def load_from_json(cls, path: Path = DEFAULT_CONFIG_PATH) -> "ServerConfig":
         if not path.exists():
             cfg = cls()
             cfg.save_to_json(path)

@@ -4,7 +4,7 @@ import keyring
 SERVICE_NAME = "mc_sync"
 TOKEN_KEY = "USER_TOKEN"
 
-def load_token_to_env():
+def load_token_to_env() -> str | None:
     token = keyring.get_password(SERVICE_NAME, TOKEN_KEY)
     if token:
         os.environ[TOKEN_KEY] = token
@@ -16,7 +16,7 @@ def store_token(token: str):
     os.environ[TOKEN_KEY] = token
 
 
-def get_token():
+def get_token() -> str | None:
     return os.getenv(TOKEN_KEY) or load_token_to_env()
 
 
