@@ -2,3 +2,4 @@ dataclasses
 requests
 keyring
 pyside6
+patool
