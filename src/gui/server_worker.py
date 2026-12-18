@@ -1,33 +1,31 @@
-import threading
-
 from PySide6.QtCore import QObject, Slot, Signal
 from config import ServerConfig
 from manager import ServerManager
+from errors import EulaError
 
 
 class ServerWorker(QObject):
     output = Signal(str)
     status = Signal(str)
+    request_eula = Signal(str)
     error = Signal(str)
     finished = Signal(int)
 
 
-    def __init__(self, config: ServerConfig, allow_downloads: bool = False):
+    def __init__(self, config: ServerConfig):
         super().__init__()
         self.config = config
-        self.allow_downloads = allow_downloads
         self.manager = None
-        self.stop_requested = threading.Event()
 
 
     @Slot()
     def start_server(self):
         exit_code = 1
         try:
-            self.manager = ServerManager(self.config, output_callback=self.output.emit, status_callback=self.status.emit, allow_downloads=self.allow_downloads)
-            if self.stop_requested.is_set():
-                self.manager.stop()
+            self.manager = ServerManager(self.config, output_callback=self.output.emit, status_callback=self.status.emit)
             exit_code = self.manager.run()
+        except EulaError as exc:
+            self.request_eula.emit(exc.file_contents)
         except Exception as exc:
             self.error.emit(str(exc))
         finally:
@@ -39,7 +37,6 @@ class ServerWorker(QObject):
 
 
     def request_stop(self):
-        self.stop_requested.set()
         if self.manager:
             self.manager.stop()
 

@@ -11,7 +11,7 @@ from download_util import download_archive, download_file, platform_jre_key
 
 
 class ServerManager:
-    def __init__(self, config: ServerConfig, output_callback: callable = None, status_callback: callable = None, allow_downloads: bool = False):
+    def __init__(self, config: ServerConfig, output_callback: callable = None, status_callback: callable = None):
         self.config = config
         self.world_dir = self.config.server_dir
         self.minecraft = MinecraftServer(self.config, output_callback)
@@ -19,7 +19,6 @@ class ServerManager:
         self.server_started = False
         self.status_callback = status_callback
         self.stop_requested = threading.Event()
-        self.allow_downloads = allow_downloads
         self._profile_cache = None
 
 
@@ -43,6 +42,8 @@ class ServerManager:
         self._set_status("Stopping Minecraft...")
         was_ready = self.minecraft.ready_event.is_set()
         self.minecraft.stop(flush=was_ready)
+        if was_ready:
+            self._upload_world()
 
 
     def _acquire_lock(self) -> bool:
@@ -54,7 +55,6 @@ class ServerManager:
     def _download_world(self):
         self._set_status("Downloading world...")
         download = self.sync_client.get_world_download()
-        print(download)
         url = download.get("url")
         if url:
             download_archive(download["url"], self.config.world_dir)
@@ -103,8 +103,6 @@ class ServerManager:
         jre_path = self.config.jre_path
         if jre_path and jre_path.is_file():
             return
-        if not self.allow_downloads:
-            raise RuntimeError("Java is missing.")
         self._download_java()
 
 
@@ -123,8 +121,6 @@ class ServerManager:
         jar_path = self.config.jar_path
         if jar_path and jar_path.is_file():
             return
-        if not self.allow_downloads:
-            raise RuntimeError("The server JAR is missing; allow the download before starting the server.")
         self._download_server_jar()
 
 
@@ -159,7 +155,6 @@ class ServerManager:
             self._set_status("Acquiring server lock...")
             self.sync_client.acquire_lock()
             stack.callback(self.sync_client.release_lock)
-            stack.callback(self._upload_world)
             stack.callback(self._shutdown)
 
             if self.stop_requested.is_set():

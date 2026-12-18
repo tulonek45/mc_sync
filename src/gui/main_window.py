@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from gui.server_worker import ServerWorker
 from gui.profile_worker import ProfileWorker
 from gui.token_dialog import TokenDialog
+from gui.eula_dialog import EulaDialog
 from config import ProfileConfig, ServerConfig
 import credentials
 
@@ -29,6 +30,7 @@ class MainWindow(QMainWindow):
         self.config = ServerConfig.load_from_json(config_path)
         self._signed_in_id = None
         self._closing = False
+        self._close_scheduled = False
 
         self.setWindowTitle("MC Sync")
         self.resize(900, 600)
@@ -136,8 +138,8 @@ class MainWindow(QMainWindow):
         self.profile_worker.profiles_error.connect(self.profile_error)
         self.profile_worker.whoami_loaded.connect(self.whoami_success)
         self.profile_worker.whoami_error.connect(self.whoami_error)
-        self.profile_worker.finished.connect(self.profile_worker.deleteLater)
         self.profile_worker.finished.connect(self.profile_thread.quit)
+        self.profile_thread.finished.connect(self.profile_worker.deleteLater)
         self.profile_thread.finished.connect(self.profile_thread_finished)
         self.profile_thread.start()
 
@@ -231,16 +233,17 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage("Starting server...")
 
         self.server_thread = QThread(self)
-        self.server_worker = ServerWorker(self.config, allow_downloads=True)
+        self.server_worker = ServerWorker(self.config)
         self.server_worker.moveToThread(self.server_thread)
 
         self.server_thread.started.connect(self.server_worker.start_server)
         self.server_worker.output.connect(self.console.appendPlainText)
         self.server_worker.status.connect(self.update_server_status)
+        self.server_worker.request_eula.connect(self.handle_eula_request)
         self.server_worker.error.connect(self.show_server_error)
         self.server_worker.finished.connect(self.server_finished)
-        self.server_worker.finished.connect(self.server_worker.deleteLater)
         self.server_worker.finished.connect(self.server_thread.quit)
+        self.server_thread.finished.connect(self.server_worker.deleteLater)
         self.server_thread.finished.connect(self.server_thread_finished)
 
         self.server_thread.start()
@@ -271,6 +274,29 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "Server Error", message)
 
 
+    def handle_eula_request(self, file_contents: str):
+        dialog = EulaDialog(file_contents, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        lines = file_contents.splitlines()
+        eula_found = False
+        for index, line in enumerate(lines):
+            key, separator, _ = line.partition("=")
+            if separator and key.strip().lower() == "eula":
+                lines[index] = f"{key}=true"
+                eula_found = True
+        if not eula_found:
+            lines.append("eula=true")
+        eula_path = self.config.server_dir / "eula.txt"
+        try:
+            eula_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.critical(self, "EULA Error", f"Could not save eula.txt:\n{exc}")
+            return
+        QMessageBox.information(self, "EULA Accepted", "Start the server again to continue.")
+
+
     def server_finished(self, exit_code):
         self.status_bar.showMessage("Stopped" if exit_code == 0 else "Server stopped with an error")
 
@@ -290,8 +316,9 @@ class MainWindow(QMainWindow):
 
 
     def close_when_workers_finished(self):
-        if self._closing:
-            self.close()
+        if self._closing and not self._close_scheduled:
+            self._close_scheduled = True
+            QTimer.singleShot(0, self.close)
 
 
     # Override closeEvent to handle graceful shutdown

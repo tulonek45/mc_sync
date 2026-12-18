@@ -1,11 +1,10 @@
 import os
 import subprocess
-import sys
 import threading
 import time
 
 from config import ServerConfig
-from errors import ConfigurationError
+from errors import ConfigurationError, EulaError
 
 
 class MinecraftServer:
@@ -18,6 +17,7 @@ class MinecraftServer:
         self.input_lock = threading.Lock()
         self.saved_event = threading.Event()
         self.ready_event = threading.Event()
+        self.eula_error_detected = False
 
 
     def start(self):
@@ -67,13 +67,16 @@ class MinecraftServer:
     def _read_output(self):
         ready_marker = "done"
         save_marker = "saved the game"
+        eula_marker = "agree to the eula"
         for line in self.process.stdout:
             self._report(line)
             lowered_line = line.lower()
-            if save_marker and save_marker in lowered_line:
+            if save_marker in lowered_line:
                 self.saved_event.set()
-            if ready_marker and ready_marker in lowered_line:
+            if not self.ready_event.is_set() and ready_marker in lowered_line:
                 self.ready_event.set()
+            if not self.ready_event.is_set() and eula_marker in lowered_line:
+                self.eula_error_detected = True
 
 
     def send_console(self, command: str) -> bool:
@@ -102,6 +105,11 @@ class MinecraftServer:
         deadline = time.monotonic() + timeout
         while not self.ready_event.is_set():
             if not self.is_running():
+                if self.output_thread is not None:
+                    self.output_thread.join()
+                if self.eula_error_detected:
+                    eula_path = self.config.server_dir / "eula.txt"
+                    raise EulaError(eula_path.read_text(encoding="utf-8"))
                 raise RuntimeError(f"Minecraft exited before becoming ready.")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
