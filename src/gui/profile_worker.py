@@ -1,4 +1,4 @@
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, Slot
 from client import SyncClient
 from config import ServerConfig
 from credentials import get_token
@@ -17,6 +17,7 @@ class ProfileWorker(QObject):
         self.config = config
 
 
+    @Slot()
     def load(self):
         try:
             try:

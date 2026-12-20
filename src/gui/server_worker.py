@@ -36,11 +36,13 @@ class ServerWorker(QObject):
             self.finished.emit(exit_code)
 
 
+    @Slot()
     def request_stop(self):
         if self.manager:
             self.manager.stop()
 
 
+    @Slot(str)
     def send_console(self, command: str):
         if (self.manager is None or not self.manager.minecraft.is_running()):
             self.error.emit("Cannot send command because Minecraft is not running.")

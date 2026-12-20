@@ -55,7 +55,7 @@ class MinecraftServer:
 
 
     def _report(self, line: str):
-        print(line, end="")
+        print(line)
         if self.output_callback:
             self.output_callback(line)
 
@@ -69,6 +69,7 @@ class MinecraftServer:
         save_marker = "saved the game"
         eula_marker = "agree to the eula"
         for line in self.process.stdout:
+            line = line.strip("\n")
             self._report(line)
             lowered_line = line.lower()
             if save_marker in lowered_line:

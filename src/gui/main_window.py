@@ -4,10 +4,8 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QStatusBar,
     QVBoxLayout,
@@ -19,6 +17,7 @@ from gui.server_worker import ServerWorker
 from gui.profile_worker import ProfileWorker
 from gui.token_dialog import TokenDialog
 from gui.eula_dialog import EulaDialog
+from gui.console import ConsoleOutput, ConsoleInput
 from config import ProfileConfig, ServerConfig
 import credentials
 
@@ -53,25 +52,25 @@ class MainWindow(QMainWindow):
         profile_row.addWidget(self.profile_combo, 1)
         layout.addLayout(profile_row)
 
-        # Start/stop buttons
+        # Start/stop/clear buttons
         control_row = QHBoxLayout()
         self.start_button = QPushButton("Start Server")
         self.stop_button = QPushButton("Stop Server")
+        self.clear_button = QPushButton("Clear Console")
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(False)
         control_row.addWidget(self.start_button)
         control_row.addWidget(self.stop_button)
         control_row.addStretch()
+        control_row.addWidget(self.clear_button)
         layout.addLayout(control_row)
-
+ 
         # MC server console output
-        self.console = QPlainTextEdit()
-        self.console.setReadOnly(True)
-        self.console.setPlaceholderText("Server console output")
+        self.console = ConsoleOutput()
         layout.addWidget(self.console)
 
         # MC server console input
-        self.console_input = QLineEdit()
+        self.console_input = ConsoleInput()
         self.console_input.setPlaceholderText("Enter server command")
         self.console_input.setEnabled(False)
         layout.addWidget(self.console_input)
@@ -86,6 +85,7 @@ class MainWindow(QMainWindow):
         self.profile_combo.currentTextChanged.connect(self.switch_profile)
         self.start_button.clicked.connect(self.start_server)
         self.stop_button.clicked.connect(self.stop_server)
+        self.clear_button.clicked.connect(self.console.clear_console)
         self.console_input.returnPressed.connect(self.send_console_command)
         self.server_thread = None
         self.server_worker = None
@@ -237,7 +237,7 @@ class MainWindow(QMainWindow):
         self.server_worker.moveToThread(self.server_thread)
 
         self.server_thread.started.connect(self.server_worker.start_server)
-        self.server_worker.output.connect(self.console.appendPlainText)
+        self.server_worker.output.connect(self.console.append_text)
         self.server_worker.status.connect(self.update_server_status)
         self.server_worker.request_eula.connect(self.handle_eula_request)
         self.server_worker.error.connect(self.show_server_error)
@@ -253,15 +253,16 @@ class MainWindow(QMainWindow):
         if self.server_worker:
             self.stop_button.setEnabled(False)
             self.console_input.setEnabled(False)
-            self.server_worker.request_stop()
+            QTimer.singleShot(0, self.server_worker.request_stop)
 
 
     def send_console_command(self):
         if self.server_worker:
             command = self.console_input.text()
-            if command:
+            if command.strip():
+                self.console_input.add_to_history(command)
                 self.console_input.clear()
-                self.server_worker.send_console(command)
+                QTimer.singleShot(0, lambda: self.server_worker.send_console(command))
 
 
     def update_server_status(self, status: str):
