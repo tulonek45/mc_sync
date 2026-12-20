@@ -12,8 +12,8 @@ class ProfileWorker(QObject):
     finished = Signal()
 
 
-    def __init__(self, config: ServerConfig):
-        super().__init__()
+    def __init__(self, config: ServerConfig, parent: QObject | None = None):
+        super().__init__(parent)
         self.config = config
 
 

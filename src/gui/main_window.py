@@ -1,4 +1,4 @@
-from PySide6.QtCore import QThread, QTimer
+from PySide6.QtCore import QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QComboBox,
@@ -23,6 +23,9 @@ import credentials
 
 
 class MainWindow(QMainWindow):
+    stop_requested = Signal()
+    command_entered = Signal(str)
+
     def __init__(self, config_path: str):
         super().__init__()
         self.config_path = config_path
@@ -139,7 +142,6 @@ class MainWindow(QMainWindow):
         self.profile_worker.whoami_loaded.connect(self.whoami_success)
         self.profile_worker.whoami_error.connect(self.whoami_error)
         self.profile_worker.finished.connect(self.profile_thread.quit)
-        self.profile_thread.finished.connect(self.profile_worker.deleteLater)
         self.profile_thread.finished.connect(self.profile_thread_finished)
         self.profile_thread.start()
 
@@ -213,12 +215,12 @@ class MainWindow(QMainWindow):
 
     def profile_thread_finished(self):
         thread = self.profile_thread
+        if thread:
+            thread.wait()
         self.token_button.setEnabled(True)
         self.start_button.setEnabled(self.is_signed_in())
         self.profile_thread = None
         self.profile_worker = None
-        if thread:
-            thread.deleteLater()
         self.close_when_workers_finished()
 
 
@@ -236,6 +238,9 @@ class MainWindow(QMainWindow):
         self.server_worker = ServerWorker(self.config)
         self.server_worker.moveToThread(self.server_thread)
 
+        self.stop_requested.connect(self.server_worker.request_stop, Qt.ConnectionType.DirectConnection)
+        self.command_entered.connect(self.server_worker.send_console, Qt.ConnectionType.DirectConnection)
+
         self.server_thread.started.connect(self.server_worker.start_server)
         self.server_worker.output.connect(self.console.append_text)
         self.server_worker.status.connect(self.update_server_status)
@@ -243,7 +248,6 @@ class MainWindow(QMainWindow):
         self.server_worker.error.connect(self.show_server_error)
         self.server_worker.finished.connect(self.server_finished)
         self.server_worker.finished.connect(self.server_thread.quit)
-        self.server_thread.finished.connect(self.server_worker.deleteLater)
         self.server_thread.finished.connect(self.server_thread_finished)
 
         self.server_thread.start()
@@ -253,7 +257,7 @@ class MainWindow(QMainWindow):
         if self.server_worker:
             self.stop_button.setEnabled(False)
             self.console_input.setEnabled(False)
-            QTimer.singleShot(0, self.server_worker.request_stop)
+            self.stop_requested.emit()
 
 
     def send_console_command(self):
@@ -262,7 +266,7 @@ class MainWindow(QMainWindow):
             if command.strip():
                 self.console_input.add_to_history(command)
                 self.console_input.clear()
-                QTimer.singleShot(0, lambda: self.server_worker.send_console(command))
+                self.command_entered.emit(command)
 
 
     def update_server_status(self, status: str):
@@ -304,6 +308,8 @@ class MainWindow(QMainWindow):
 
     def server_thread_finished(self):
         thread = self.server_thread
+        if thread:
+            thread.wait()
         self.start_button.setEnabled(self.is_signed_in())
         self.profile_combo.setEnabled(True)
         self.stop_button.setEnabled(False)
@@ -311,8 +317,6 @@ class MainWindow(QMainWindow):
         self.token_button.setEnabled(True)
         self.server_thread = None
         self.server_worker = None
-        if thread:
-            thread.deleteLater()
         self.close_when_workers_finished()
 
 
