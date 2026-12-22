@@ -44,7 +44,7 @@ def expand_path(value: str | Path) -> Path:
     return Path(s).expanduser().resolve()
 
 
-def find_java(start_dir: Path) -> Path:
+def find_java(start_dir: Path) -> Path | None:
     executable = "java.exe" if sys.platform == "win32" else "java"
     candidates = sorted(
         path.resolve()
@@ -53,10 +53,8 @@ def find_java(start_dir: Path) -> Path:
         and path.is_file()
         and os.access(path, os.X_OK)
     )
-    if not candidates:
-        raise RuntimeError("No java executable found.")
-    if len(candidates) > 1:
-        raise RuntimeError(f"Too many executables found.")
+    if not candidates or len(candidates) > 1:
+        return None
     return candidates[0]
 
 
@@ -84,7 +82,6 @@ class ProfileConfig:
     java_version: str = None
     mc_version: str = None
     version: int = None
-    jre_path: Path | None = None
 
     runtime_dir: Path = "${DATA_DIR}/McSync/runtimes"
     min_ram: str = "1024M"
@@ -98,8 +95,6 @@ class ProfileConfig:
 
     def __post_init__(self):
         self.runtime_dir = expand_path(self.runtime_dir)
-        if self.jre_path:
-            self.jre_path = expand_path(self.jre_path)
         self.validate()
 
     def validate(self):
@@ -115,8 +110,6 @@ class ProfileConfig:
             raise ConfigurationError("mc_version must be a non-empty string")
         if not self.runtime_dir or not isinstance(self.runtime_dir, Path):
             raise ConfigurationError("runtime_dir must be a proper path")
-        if self.jre_path is not None and not isinstance(self.jre_path, Path):
-            raise ConfigurationError("jre_path must be a proper path")
         if not isinstance(self.jvm_args, list) or not all(
             isinstance(a, str) for a in self.jvm_args
         ):
@@ -163,6 +156,10 @@ class ServerConfig:
         return self.runtime_dir / f"java-{self.java_version}"
 
     @property
+    def jre_path(self) -> Path | None:
+        return find_java(self.jre_install_dir)
+
+    @property
     def world_dir(self) -> Path:
         return self.server_dir / "world"
 
@@ -178,11 +175,6 @@ class ServerConfig:
         if not self.profile:
             raise ConfigurationError("No profile selected")
         return getattr(self.profiles[self.profile], name)
-
-    def set_jre_path(self):
-        if not self.profile:
-            raise ConfigurationError("No profile selected")
-        self.profiles[self.profile].jre_path = find_java(self.jre_install_dir)
 
     def add_profiles(self, profiles: list[ProfileConfig]):
         for profile in profiles:
@@ -208,8 +200,6 @@ class ServerConfig:
             if isinstance(prof_data, dict):
                 if isinstance(prof_data.get("runtime_dir"), Path):
                     prof_data["runtime_dir"] = str(prof_data["runtime_dir"])
-                if isinstance(prof_data.get("jre_path"), Path):
-                    prof_data["jre_path"] = str(prof_data["jre_path"])
         return payload
 
     def save_to_json(self, path: Path = DEFAULT_CONFIG_PATH) -> Path:
