@@ -1,6 +1,6 @@
 {
     "name": "mc_sync",
     "scripts": {
-        "main": "python run.py src/main.py"
+        "main": "node run.cjs src/main.py"
     }
 }

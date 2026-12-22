@@ -1,3 +1,5 @@
 dataclasses
 requests
-dotenv
+keyring
+pyside6
+patool
