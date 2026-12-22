@@ -9,7 +9,6 @@ class ConsoleOutput(QTextEdit):
         self.setPlaceholderText("Server console output")
         self.setReadOnly(True)
 
-
     def append_text(self, text: str):
         scrollbar = self.verticalScrollBar()
         at_bottom = scrollbar.value() >= (scrollbar.maximum() - 4)
@@ -32,7 +31,9 @@ class ConsoleOutput(QTextEdit):
             block_format = block.blockFormat()
             if block.blockNumber() > start_block_number or has_existing:
                 previous_block = block.previous()
-                follows_command = previous_block.isValid() and previous_block.text().startswith("> ")
+                follows_command = (
+                    previous_block.isValid() and previous_block.text().startswith("> ")
+                )
                 block_format.setTopMargin(0.0 if follows_command else 8.0)
 
             block_cursor.setBlockFormat(block_format)
@@ -40,7 +41,6 @@ class ConsoleOutput(QTextEdit):
 
         if at_bottom:
             scrollbar.setValue(scrollbar.maximum())
-
 
     def clear_console(self):
         self.clear()
@@ -54,13 +54,11 @@ class ConsoleInput(QLineEdit):
         self._history_index = 0
         self._history_draft = ""
 
-
     def add_to_history(self, command: str):
         if not self._history or self._history[-1] != command:
             self._history.append(command)
         self._history_index = len(self._history)
         self._history_draft = ""
-
 
     def keyPressEvent(self, event: QKeyEvent):
         if event.key() == Qt.Key.Key_Up and self._history:
@@ -85,9 +83,7 @@ class ConsoleInput(QLineEdit):
 
         super().keyPressEvent(event)
 
-
     def setEnabled(self, arg__1):
         if arg__1 == False:
             self.clear()
         return super().setEnabled(arg__1)
-    

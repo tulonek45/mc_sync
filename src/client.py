@@ -17,9 +17,11 @@ class SyncClient:
         self.lease_lost = threading.Event()
         self.lock_acquired = False
 
-
     def acquire_lock(self):
-        r = self.s.post(f"{self.api}/profiles/{self.profile}/lock", json={"ttl": self.config.lease_ttl})
+        r = self.s.post(
+            f"{self.api}/profiles/{self.profile}/lock",
+            json={"ttl": self.config.lease_ttl},
+        )
         if r.status_code == 409:
             raise RuntimeError(f"World is already hosted by {r.json().get('holder')}")
         r.raise_for_status()
@@ -29,12 +31,10 @@ class SyncClient:
         self._hb = threading.Thread(target=self._heartbeat, daemon=True)
         self._hb.start()
 
-
     def whoami(self) -> dict:
         r = self.s.get(f"{self.api}/me", timeout=10)
         r.raise_for_status()
         return r.json()
-
 
     def list_profiles(self) -> list[dict]:
         r = self.s.get(f"{self.api}/profiles", timeout=10)
@@ -42,17 +42,17 @@ class SyncClient:
         data = r.json()
         return data.get("profiles") or []
 
-
     def _heartbeat(self):
         while not self._stop.wait(self.config.lease_heartbeat):
             try:
-                r = self.s.post(f"{self.api}/profiles/{self.profile}/heartbeat", timeout=10)
+                r = self.s.post(
+                    f"{self.api}/profiles/{self.profile}/heartbeat", timeout=10
+                )
                 r.raise_for_status()
             except requests.RequestException:
                 self.lock_acquired = False
                 self._stop.set()
                 self.lease_lost.set()
-
 
     def release_lock(self):
         self._stop.set()
@@ -64,24 +64,22 @@ class SyncClient:
             finally:
                 self.lock_acquired = False
 
-
     def get_profile(self) -> dict:
         r = self.s.get(f"{self.api}/profiles/{self.profile}/profile", timeout=10)
         r.raise_for_status()
         return r.json()
-
 
     def get_world_download(self) -> dict:
         r = self.s.get(f"{self.api}/profiles/{self.profile}/latest")
         r.raise_for_status()
         return r.json()
 
-
     def get_world_upload(self) -> dict:
         r = self.s.get(f"{self.api}/profiles/{self.profile}/upload-url")
         r.raise_for_status()
         return r.json()
 
-
     def commit_world(self, key):
-        self.s.post(f"{self.api}/profiles/{self.profile}/commit", json={"key": key}).raise_for_status()
+        self.s.post(
+            f"{self.api}/profiles/{self.profile}/commit", json={"key": key}
+        ).raise_for_status()

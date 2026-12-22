@@ -1,6 +1,7 @@
 class ConfigurationError(Exception):
     pass
 
+
 class EulaError(Exception):
     def __init__(self, file_contents: str):
         self.file_contents = file_contents
