@@ -1,14 +1,19 @@
-import requests
 import threading
-import zipfile
 from contextlib import ExitStack
 
-from config import ServerConfig, platform_jre_key, find_java
+from config import ServerConfig, platform_jre_key
 from minecraft import MinecraftServer
 from client import SyncClient
 from tracker import InstallTracker
 from credentials import get_token
-from download_utils import download_archive, download_file
+from transfer import (
+    compress_world,
+    download_archive,
+    download_file,
+    download_world,
+    upload_world,
+    additional_world_files,
+)
 
 
 class ServerManager:
@@ -55,18 +60,20 @@ class ServerManager:
 
     def _download_world(self):
         download = self.sync_client.get_world_download()
-        url = download.get("url")
-        key = download.get("key")
-        if not url:
-            raise RuntimeError("World download url missing.")
-        if not key:
+        if not (url := download.get("url")):
+            return
+        if not (key := download.get("key")):
             raise RuntimeError("World key missing.")
         if self.install_tracker.get_world_installed(revision=key):
             return
         self._set_status("Downloading world...")
-        download_archive(url, self.config.world_dir)
+        server_dir = self.config.server_dir
+        download_world(url, server_dir, prune_stale_json=True)
         self.install_tracker.set_world_installed(
-            self.config.world_dir, key, "downloaded"
+            self.config.world_dir,
+            key,
+            additional_world_files(server_dir),
+            "downloaded",
         )
 
     def _download_extra_files(self):
@@ -74,10 +81,13 @@ class ServerManager:
         files = profile.get("files", [])
         self._set_status("Downloading additional server files...")
         for file in files:
-            fp = file.get("path")
-            hash = file.get("sha256")
-            url = file.get("url")
-            if not fp or not hash or not url:
+            if not isinstance(file, dict):
+                continue
+            if (
+                not (fp := str(file.get("path")))
+                or not (hash := str(file.get("sha256")))
+                or not (url := str(file.get("url")))
+            ):
                 continue
             path = self.config.server_dir / fp
             if not self.install_tracker.get_file_installed(path, hash):
@@ -85,36 +95,34 @@ class ServerManager:
                 self.install_tracker.set_file_installed(path, hash)
 
     def _upload_world(self):
-        world_dir = self.config.world_dir
         if not self.sync_client.lock_acquired:
             raise RuntimeError(
                 "The server lock was lost; the world will not be uploaded."
             )
-        if not world_dir.exists() or not any(world_dir.iterdir()):
+        world_dir = self.config.world_dir
+        if not world_dir.is_dir() or not any(world_dir.iterdir()):
             raise RuntimeError(
                 "Cannot upload world because the world directory is empty or does not exist."
             )
         self._set_status("Uploading world...")
-        zip_path = world_dir.parent / "world_upload.zip"
+        server_dir = self.config.server_dir
+        archive_path = compress_world(server_dir)
         try:
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-                for p in world_dir.rglob("*"):
-                    if p.is_file() and p.name != "session.lock":
-                        z.write(p, p.relative_to(world_dir))
-            up = self.sync_client.get_world_upload()
-            url = up.get("url")
-            key = up.get("key")
-            if not url:
+            upload = self.sync_client.get_world_upload()
+            if not (url := upload.get("url")):
                 raise RuntimeError("World upload url missing.")
-            if not key:
+            if not (key := upload.get("key")):
                 raise RuntimeError("World upload key missing.")
-            with open(zip_path, "rb") as f:
-                r = requests.put(url, data=f, timeout=3600)
-                r.raise_for_status()
+            upload_world(url, archive_path)
             self.sync_client.commit_world(key)
-            self.install_tracker.set_world_installed(world_dir, key, "uploaded")
+            self.install_tracker.set_world_installed(
+                world_dir,
+                key,
+                additional_world_files(server_dir),
+                "uploaded",
+            )
         finally:
-            zip_path.unlink(missing_ok=True)
+            archive_path.unlink(missing_ok=True)
 
     def _get_profile_data(self) -> dict:
         if self._profile_cache is None:

@@ -1,9 +1,9 @@
-import hashlib
 import json
 import os
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Iterable
 
 
 class InstallTracker:
@@ -20,8 +20,19 @@ class InstallTracker:
         entry = {"path": str(path), "revision": revision}
         self._set_entry("artifacts", "java", entry)
 
-    def set_world_installed(self, path: str | Path, revision: str, phase: str):
-        entry = {"path": str(path), "revision": revision, "phase": phase}
+    def set_world_installed(
+        self,
+        path: str | Path,
+        revision: str,
+        additional_files: Iterable[str | Path],
+        phase: str,
+    ):
+        entry = {
+            "path": str(path),
+            "revision": revision,
+            "additional_files": [str(file) for file in additional_files],
+            "phase": phase,
+        }
         self._set_entry("artifacts", "world", entry)
 
     def set_server_jar_installed(self, path: str | Path, revision: str):
@@ -48,6 +59,9 @@ class InstallTracker:
     def get_world_installed(self, revision: str) -> bool:
         entry = self._get_entry("artifacts", "world")
         if entry.get("revision") != revision:
+            return False
+        afiles = entry.get("additional_files")
+        if not afiles or any(not Path(file).is_file() for file in afiles):
             return False
         path = entry.get("path")
         if not path:
