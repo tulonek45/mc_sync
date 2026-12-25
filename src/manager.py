@@ -100,9 +100,10 @@ class ServerManager:
                 "The server lock was lost; the world will not be uploaded."
             )
         world_dir = self.config.world_dir
-        if not world_dir.is_dir() or not any(world_dir.iterdir()):
+        if self.install_tracker.world_missing_files():
             raise RuntimeError(
-                "Cannot upload world because the world directory is empty or does not exist."
+                "World files were deleted while the server was running. "
+                "The upload was blocked."
             )
         self._set_status("Uploading world...")
         server_dir = self.config.server_dir
@@ -163,6 +164,7 @@ class ServerManager:
         self.minecraft.start()
         self._set_status("Waiting for Minecraft startup...")
         self.minecraft.wait_until_ready()
+        self.install_tracker.set_world_inventory(self.config.world_dir)
         self._set_status("Server running")
 
     def run(self) -> int:

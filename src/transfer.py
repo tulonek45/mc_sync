@@ -173,7 +173,7 @@ def compress_world(server_dir: Path) -> Path:
                 ) as archive:
                     archive.add(world_dir, arcname=world_dir.name, recursive=False)
                     for path in sorted(world_dir.rglob("*")):
-                        if path.name == "session.lock":
+                        if path.name.startswith(".") or path.name == "session.lock":
                             continue
                         if path.is_file() or path.is_dir():
                             archive.add(

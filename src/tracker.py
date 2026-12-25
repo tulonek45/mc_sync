@@ -1,5 +1,7 @@
+import hashlib
 import json
 import os
+import stat
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,8 +14,13 @@ class InstallTracker:
         self.manifest_path = manifest_path
 
     def set_file_installed(self, path: str | Path, revision: str):
-        path = str(path)
-        entry = {"path": path, "revision": revision}
+        target = Path(path)
+        path = str(target)
+        entry = {
+            "path": path,
+            "revision": revision,
+            "sha256": self._file_fingerprint(target),
+        }
         self._set_entry("files", path, entry)
 
     def set_java_installed(self, path: str | Path, revision: str):
@@ -27,12 +34,25 @@ class InstallTracker:
         additional_files: Iterable[str | Path],
         phase: str,
     ):
+        target = Path(path)
+        path = str(target)
         entry = {
-            "path": str(path),
+            "path": path,
             "revision": revision,
-            "additional_files": [str(file) for file in additional_files],
+            "sha256": self._world_fingerprint(target),
+            "inventory": self._world_inventory(target),
+            "additional_files": [
+                {"file": str(file), "sha256": self._file_fingerprint(Path(file))}
+                for file in additional_files
+            ],
             "phase": phase,
         }
+        self._set_entry("artifacts", "world", entry)
+
+    def set_world_inventory(self, path: str | Path):
+        target = Path(path)
+        path = str(target)
+        entry = {"path": path, "inventory": self._world_inventory(target)}
         self._set_entry("artifacts", "world", entry)
 
     def set_server_jar_installed(self, path: str | Path, revision: str):
@@ -44,8 +64,19 @@ class InstallTracker:
         entry = self._get_entry("files", path)
         if entry.get("revision") != revision:
             return False
+        if self.get_file_tampered(path, revision):
+            return False
+        return True
+
+    def get_file_tampered(self, path: str | Path, revision: str) -> bool:
+        path = str(path)
         target = Path(path)
-        return target.is_file()
+        entry = self._get_entry("files", path)
+        if entry.get("revision") != revision:
+            return False
+        if not target.is_file():
+            return True
+        return self._file_fingerprint(target) != entry.get("sha256")
 
     def get_java_installed(self, revision: str) -> bool:
         entry = self._get_entry("artifacts", "java")
@@ -60,14 +91,102 @@ class InstallTracker:
         entry = self._get_entry("artifacts", "world")
         if entry.get("revision") != revision:
             return False
-        afiles = entry.get("additional_files")
-        if not afiles or any(not Path(file).is_file() for file in afiles):
+        if self.get_world_tampered(revision):
             return False
+        return True
+
+    def get_world_tampered(self, revision: str) -> bool:
+        entry = self._get_entry("artifacts", "world")
         path = entry.get("path")
-        if not path:
-            return False
+        if not isinstance(path, str):
+            return True
         path = Path(path)
-        return path.is_dir() and any(path.iterdir())
+        if revision != entry.get("revision"):
+            return False
+        if self._world_fingerprint(path) != entry.get("sha256"):
+            return True
+        additional_files = entry.get("additional_files")
+        if not isinstance(additional_files, list):
+            return True
+        for afile in additional_files:
+            if not isinstance(afile, dict):
+                return True
+            file = afile.get("file")
+            if not isinstance(file, str):
+                return True
+            file = Path(file)
+            if not file.is_file():
+                return True
+            expected = afile.get("sha256")
+            if self._file_fingerprint(Path(file)) != expected:
+                return True
+        return False
+
+    def world_missing_files(self) -> bool:
+        entry = self._get_entry("artifacts", "world")
+        path = entry.get("path")
+        inventory = entry.get("inventory")
+        if not isinstance(path, str) or not isinstance(inventory, list):
+            return True
+        world_dir = Path(path)
+        current = set(self._world_inventory(world_dir))
+        return any(item not in current for item in inventory)
+
+    @staticmethod
+    def _world_fingerprint(path: Path) -> str:
+        digest = hashlib.sha256()
+        if path.is_symlink():
+            digest.update(b"symlink\0")
+            digest.update(os.readlink(path).encode("utf-8", errors="surrogateescape"))
+            return digest.hexdigest()
+        if not path.is_dir():
+            digest.update(b"missing-or-not-directory")
+            return digest.hexdigest()
+
+        items = sorted(path.rglob("*"), key=lambda p: p.relative_to(path).as_posix())
+        for item in items:
+            if item.name == "session.lock":
+                continue
+            info = item.lstat()
+            record = [
+                item.relative_to(path).as_posix(),
+                stat.S_IFMT(info.st_mode),
+                stat.S_IMODE(info.st_mode),
+            ]
+            if stat.S_ISLNK(info.st_mode):
+                record.append(os.readlink(item))
+            elif stat.S_ISREG(info.st_mode):
+                file_digest = hashlib.sha256()
+                with item.open("rb") as file:
+                    for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                        file_digest.update(chunk)
+                record.append(file_digest.hexdigest())
+            digest.update(
+                json.dumps(record, separators=(",", ":"), ensure_ascii=True).encode(
+                    "ascii"
+                )
+            )
+            digest.update(b"\0")
+        return digest.hexdigest()
+
+    @staticmethod
+    def _world_inventory(path: Path) -> list[str]:
+        if not path.is_dir() or path.is_symlink():
+            return []
+        return sorted(
+            item.relative_to(path).as_posix()
+            for item in path.rglob("*")
+            if not item.name.startswith(".")
+            if item.name != "session.lock"
+        )
+
+    @staticmethod
+    def _file_fingerprint(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as file:
+            for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
 
     def get_server_jar_installed(self, revision: str) -> bool:
         entry = self._get_entry("artifacts", "server.jar")
