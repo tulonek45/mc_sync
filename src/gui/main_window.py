@@ -19,6 +19,8 @@ from gui.token_dialog import TokenDialog
 from gui.eula_dialog import EulaDialog
 from gui.console import ConsoleOutput, ConsoleInput
 from config import ProfileConfig, ServerConfig
+from client import Profiles, Whoami
+from dataclasses import asdict
 import credentials
 
 
@@ -147,13 +149,14 @@ class MainWindow(QMainWindow):
         self.profile_thread.finished.connect(self.profile_thread_finished)
         self.profile_thread.start()
 
-    def profile_success(self, profiles: list[dict]):
+    def profile_success(self, response: Profiles):
+        profiles = response.profiles
         self.profile_combo.blockSignals(True)
         self.profile_combo.clear()
         if profiles:
-            self.profile_combo.addItems([profile.get("name") for profile in profiles])
+            self.profile_combo.addItems([profile.name for profile in profiles])
             self.config.add_profiles(
-                [ProfileConfig.from_dict(profile) for profile in profiles]
+                [ProfileConfig.from_dict(asdict(profile)) for profile in profiles]
             )
         index = self.profile_combo.findText(self.config.profile)
         if index >= 0:
@@ -177,9 +180,9 @@ class MainWindow(QMainWindow):
         self.profile_combo.clear()
         self.profile_combo.blockSignals(False)
 
-    def whoami_success(self, identity: dict):
-        self._signed_in_id = identity.get("id") or "unknown"
-        display_name = identity.get("name") or "unknown"
+    def whoami_success(self, identity: Whoami):
+        self._signed_in_id = identity.id or "unknown"
+        display_name = identity.name or "unknown"
         self.whoami_label.setText(f"Signed in as: {display_name}")
         self.status_bar.showMessage("Ready")
         self.start_button.setEnabled(True)
