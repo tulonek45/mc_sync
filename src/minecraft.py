@@ -52,7 +52,6 @@ class MinecraftServer:
         self.output_thread.start()
 
     def _report(self, line: str):
-        print(line)
         if self.output_callback:
             self.output_callback(line)
 
