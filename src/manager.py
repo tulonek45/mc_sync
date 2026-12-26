@@ -1,31 +1,52 @@
-import requests
 import threading
-import zipfile
 from contextlib import ExitStack
+from collections.abc import Callable
+from datetime import datetime
 
-from config import ServerConfig
+from config import ServerConfig, platform_jre_key
 from minecraft import MinecraftServer
-from client import SyncClient
+from client import Profile, SyncClient
+from tracker import InstallTracker
 from credentials import get_token
-from download_util import download_archive, download_file, platform_jre_key
+from transfer import (
+    compress_world,
+    download_archive,
+    download_file,
+    download_world,
+    upload_world,
+)
 
 
 class ServerManager:
-    def __init__(self, config: ServerConfig, output_callback: callable = None, status_callback: callable = None):
+    def __init__(
+        self,
+        config: ServerConfig,
+        output_callback: Callable[[str], None] | None = None,
+        status_callback: Callable[[str], None] | None = None,
+    ):
         self.config = config
         self.world_dir = self.config.server_dir
         self.minecraft = MinecraftServer(self.config, output_callback)
-        self.sync_client = SyncClient(token=get_token(), config=self.config)
-        self.server_started = False
+        self.sync_client = SyncClient(get_token(), self.config)
+        self.install_tracker = InstallTracker(self.config)
         self.status_callback = status_callback
+        self.output_callback = output_callback
         self.stop_requested = threading.Event()
         self._profile_cache = None
 
+    def _set_output(self, output: str):
+        if self.output_callback:
+            ts = datetime.now().astimezone().strftime("%H:%M:%S")
+            formatted = f"[{ts}][Manager]: {output}"
+            self.output_callback(formatted)
 
     def _set_status(self, status: str):
         if self.status_callback:
             self.status_callback(status)
 
+    def _report(self, line: str):
+        self._set_output(line)
+        self._set_status(line)
 
     def _wait_for_server(self):
         if not self.minecraft.process:
@@ -37,140 +58,123 @@ class ServerManager:
                 return
             self.sync_client.lease_lost.wait(timeout=1.0)
 
-
     def _shutdown(self):
-        self._set_status("Stopping Minecraft...")
+        self._report("Stopping Minecraft...")
         was_ready = self.minecraft.ready_event.is_set()
         self.minecraft.stop(flush=was_ready)
         if was_ready:
             self._upload_world()
 
-
     def _acquire_lock(self) -> bool:
-        self._set_status("Acquiring server lock...")
+        self._report("Acquiring server lock...")
         self.sync_client.acquire_lock()
         return self.sync_client.lock_acquired
 
-
     def _download_world(self):
-        self._set_status("Downloading world...")
         download = self.sync_client.get_world_download()
-        url = download.get("url")
-        if url:
-            download_archive(download["url"], self.config.world_dir)
-
+        url = download.url
+        key = download.key
+        if not url or not key or self.install_tracker.get_world_installed(revision=key):
+            return
+        self._report("Downloading world...")
+        server_dir = self.config.server_dir
+        download_world(url, server_dir, prune_stale_json=True)
+        self.install_tracker.set_world_downloaded(key)
 
     def _download_extra_files(self):
         profile = self._get_profile_data()
-        files = profile.get("files")
-        if len(files) == 0:
+        entries = []
+        for file in profile.files:
+            path = self.config.server_dir / file.path
+            if not self.install_tracker.get_file_installed(path, file.sha256):
+                entries.append((path, file.sha256, file.url))
+        if len(entries) == 0:
             return
-        self._set_status("Downloading additional server files...")
-        for file in files:
-            path = self.config.server_dir / file["path"]
-            download_file(file["url"], path)
-
+        self._report("Downloading additional server files...")
+        for path, sha256, url in entries:
+            download_file(url, path)
+            self.install_tracker.set_file_installed(path, sha256)
 
     def _upload_world(self):
-        world_dir = self.config.world_dir
         if not self.sync_client.lock_acquired:
-            raise RuntimeError("The server lock was lost; the world will not be uploaded.")
-        if not world_dir.exists() or not any(world_dir.iterdir()):
-            raise RuntimeError("Cannot upload world because the world directory is empty or does not exist.")
-        self._set_status("Uploading world...")
-        zip_path = world_dir.parent / "world_upload.zip"
+            raise RuntimeError("The server lock was lost. The upload was blocked.")
+        if self.install_tracker.world_missing_files():
+            raise RuntimeError(
+                "World files were deleted while the server was running. The upload was blocked."
+            )
+        self._report("Uploading world...")
+        archive_path = compress_world(self.config.server_dir)
         try:
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-                for p in world_dir.rglob("*"):
-                    if p.is_file() and p.name != "session.lock":
-                        z.write(p, p.relative_to(world_dir))
-            up = self.sync_client.get_world_upload()
-            with open(zip_path, "rb") as f:
-                r = requests.put(up["url"], data=f, timeout=3600)
-                r.raise_for_status()
-            self.sync_client.commit_world(up["key"])
+            upload = self.sync_client.get_world_upload()
+            if not (url := upload.url):
+                raise RuntimeError("World upload url missing.")
+            if not (key := upload.key):
+                raise RuntimeError("World upload key missing.")
+            upload_world(url, archive_path)
+            self.sync_client.commit_world(key)
+            self.install_tracker.set_world_uploaded(key)
         finally:
-            zip_path.unlink(missing_ok=True)
-            
+            archive_path.unlink(missing_ok=True)
 
-    def _get_profile_data(self) -> dict:
+    def _get_profile_data(self) -> Profile:
         if self._profile_cache is None:
             self._profile_cache = self.sync_client.get_profile()
         return self._profile_cache
 
-
-    def _ensure_java(self):
-        jre_path = self.config.jre_path
-        if jre_path and jre_path.is_file():
-            return
-        self._download_java()
-
-
     def _download_java(self):
-        self._set_status("Downloading Java...")
+        java_version = self.config.java_version
+        if self.install_tracker.get_java_installed(java_version):
+            return
+        self._report("Downloading Java...")
         profile_data = self._get_profile_data()
         jre_key = platform_jre_key()
-        jre_url = profile_data.get("server", {}).get("jre_urls", {}).get(jre_key)
+        jre_url = profile_data.server.jre_urls.get(jre_key)
         if not jre_url:
-            raise RuntimeError(f"Java download URL is not available for platform '{jre_key}'.")
-        download_archive(jre_url, self.config.jre_install_dir)
-        self.config.set_jre_path()
-
-
-    def _ensure_server_jar(self):
-        jar_path = self.config.jar_path
-        if jar_path and jar_path.is_file():
-            return
-        self._download_server_jar()
-
+            raise RuntimeError("Java download URL is missing.")
+        install_dir = self.config.jre_install_dir
+        download_archive(jre_url, install_dir)
+        if not self.config.jre_path():
+            raise RuntimeError("Java download failed.")
+        self.install_tracker.set_java_installed(install_dir, java_version)
 
     def _download_server_jar(self):
-        self._set_status("Downloading server JAR...")
         profile_data = self._get_profile_data()
-        url = profile_data.get("server", {}).get("server_url")
+        url = profile_data.server.server_url
         if not url:
-            raise RuntimeError("Server JAR download URL is not available in the profile.")
+            raise RuntimeError("Server JAR download URL missing.")
+        if self.install_tracker.get_server_jar_installed(revision=url):
+            return
+        self._report("Downloading server JAR...")
         download_file(url, self.config.jar_path)
-
+        self.install_tracker.set_server_jar_installed(
+            self.config.jar_path, revision=url
+        )
 
     def _start_minecraft(self):
-        self._set_status("Starting Minecraft...")
+        self._report("Starting Minecraft...")
         self.minecraft.start()
-        self._set_status("Waiting for Minecraft startup...")
+        self._report("Waiting for Minecraft startup...")
         self.minecraft.wait_until_ready()
-        self._set_status("Server running")
-
+        self._report("Server running")
 
     def run(self) -> int:
-        if self.stop_requested.is_set():
-            return 0
-
-        self._ensure_java()
-        self._ensure_server_jar()
-
+        self._download_java()
+        self._download_server_jar()
         with ExitStack() as stack:
             if self.stop_requested.is_set():
                 return 0
-
-            self._set_status("Acquiring server lock...")
-            self.sync_client.acquire_lock()
+            self._acquire_lock()
             stack.callback(self.sync_client.release_lock)
             stack.callback(self._shutdown)
-
             if self.stop_requested.is_set():
                 return 0
-
             self._download_world()
             self._download_extra_files()
-
             if self.stop_requested.is_set():
                 return 0
-
             self._start_minecraft()
             self._wait_for_server()
-
-        return 0 if (self.minecraft.process and self.minecraft.process.returncode == 0) else 1
-
+        return 0
 
     def stop(self):
         self.stop_requested.set()

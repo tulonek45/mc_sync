@@ -4,6 +4,7 @@ import keyring
 SERVICE_NAME = "mc_sync"
 TOKEN_KEY = "USER_TOKEN"
 
+
 def load_token_to_env() -> str | None:
     token = keyring.get_password(SERVICE_NAME, TOKEN_KEY)
     if token:

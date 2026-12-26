@@ -5,17 +5,15 @@ from credentials import get_token
 
 
 class ProfileWorker(QObject):
-    profiles_loaded = Signal(list)
+    profiles_loaded = Signal(object)
     profiles_error = Signal(str)
-    whoami_loaded = Signal(dict)
+    whoami_loaded = Signal(object)
     whoami_error = Signal(str)
     finished = Signal()
-
 
     def __init__(self, config: ServerConfig, parent: QObject | None = None):
         super().__init__(parent)
         self.config = config
-
 
     @Slot()
     def load(self):
