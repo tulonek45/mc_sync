@@ -156,16 +156,12 @@ class ServerConfig:
         return self.runtime_dir / f"java-{self.java_version}"
 
     @property
-    def jre_path(self) -> Path | None:
-        return find_java(self.jre_install_dir)
-
-    @property
     def world_dir(self) -> Path:
         return self.server_dir / "world"
 
     @property
     def installed_manifest(self) -> Path:
-        return self.server_dir / ".installed_manifest.json"
+        return self.data_path / ".installed_manifest.json"
 
     def __post_init__(self):
         self.data_path = expand_path(self.data_path)
@@ -175,6 +171,9 @@ class ServerConfig:
         if not self.profile:
             raise ConfigurationError("No profile selected")
         return getattr(self.profiles[self.profile], name)
+
+    def jre_path(self) -> Path | None:
+        return find_java(self.jre_install_dir)
 
     def add_profiles(self, profiles: list[ProfileConfig]):
         for profile in profiles:

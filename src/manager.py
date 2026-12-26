@@ -12,7 +12,6 @@ from transfer import (
     download_file,
     download_world,
     upload_world,
-    additional_world_files,
 )
 
 
@@ -27,7 +26,7 @@ class ServerManager:
         self.world_dir = self.config.server_dir
         self.minecraft = MinecraftServer(self.config, output_callback)
         self.sync_client = SyncClient(get_token(), self.config)
-        self.install_tracker = InstallTracker(config.installed_manifest)
+        self.install_tracker = InstallTracker(self.config)
         self.status_callback = status_callback
         self.stop_requested = threading.Event()
         self._profile_cache = None
@@ -69,12 +68,7 @@ class ServerManager:
         self._set_status("Downloading world...")
         server_dir = self.config.server_dir
         download_world(url, server_dir, prune_stale_json=True)
-        self.install_tracker.set_world_installed(
-            self.config.world_dir,
-            key,
-            additional_world_files(server_dir),
-            "downloaded",
-        )
+        self.install_tracker.set_world_downloaded(key)
 
     def _download_extra_files(self):
         profile = self._get_profile_data()
@@ -96,18 +90,13 @@ class ServerManager:
 
     def _upload_world(self):
         if not self.sync_client.lock_acquired:
-            raise RuntimeError(
-                "The server lock was lost; the world will not be uploaded."
-            )
-        world_dir = self.config.world_dir
+            raise RuntimeError("The server lock was lost. The upload was blocked.")
         if self.install_tracker.world_missing_files():
             raise RuntimeError(
-                "World files were deleted while the server was running. "
-                "The upload was blocked."
+                "World files were deleted while the server was running. The upload was blocked."
             )
         self._set_status("Uploading world...")
-        server_dir = self.config.server_dir
-        archive_path = compress_world(server_dir)
+        archive_path = compress_world(self.config.server_dir)
         try:
             upload = self.sync_client.get_world_upload()
             if not (url := upload.get("url")):
@@ -116,12 +105,7 @@ class ServerManager:
                 raise RuntimeError("World upload key missing.")
             upload_world(url, archive_path)
             self.sync_client.commit_world(key)
-            self.install_tracker.set_world_installed(
-                world_dir,
-                key,
-                additional_world_files(server_dir),
-                "uploaded",
-            )
+            self.install_tracker.set_world_uploaded(key)
         finally:
             archive_path.unlink(missing_ok=True)
 
@@ -134,17 +118,17 @@ class ServerManager:
         java_version = self.config.java_version
         if self.install_tracker.get_java_installed(java_version):
             return
-        if jre_path := self.config.jre_path:
-            self.install_tracker.set_java_installed(jre_path, java_version)
-            return
         self._set_status("Downloading Java...")
         profile_data = self._get_profile_data()
         jre_key = platform_jre_key()
         jre_url = profile_data.get("server", {}).get("jre_urls", {}).get(jre_key)
         if not jre_url:
             raise RuntimeError("Java download URL is missing.")
-        download_archive(jre_url, self.config.jre_install_dir)
-        self.install_tracker.set_java_installed(self.config.jre_path, java_version)
+        install_dir = self.config.jre_install_dir
+        download_archive(jre_url, install_dir)
+        if not self.config.jre_path():
+            raise RuntimeError("Java download failed.")
+        self.install_tracker.set_java_installed(install_dir, java_version)
 
     def _download_server_jar(self):
         profile_data = self._get_profile_data()
@@ -164,7 +148,6 @@ class ServerManager:
         self.minecraft.start()
         self._set_status("Waiting for Minecraft startup...")
         self.minecraft.wait_until_ready()
-        self.install_tracker.set_world_inventory(self.config.world_dir)
         self._set_status("Server running")
 
     def run(self) -> int:

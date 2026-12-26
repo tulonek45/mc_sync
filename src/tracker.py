@@ -2,183 +2,254 @@ import hashlib
 import json
 import os
 import stat
-import tempfile
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from collections.abc import Iterable
+
+from config import ServerConfig
+
+
+def _is_str(val) -> bool:
+    return isinstance(val, str)
+
+
+def _mapping(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        return {}
+    if not all(isinstance(key, str) for key in value):
+        return {}
+    return value
+
+
+@dataclass
+class InstallRecord:
+    path: str
+    revision: str
+    sha256: str
+    installed_at: str | None = None
+    updated_at: str | None = None
+
+    @classmethod
+    def from_dict(cls, raw: object) -> "InstallRecord | None":
+        fields = _mapping(raw)
+        path = fields.get("path")
+        revision = fields.get("revision")
+        sha256 = fields.get("sha256")
+        if not (_is_str(path) and _is_str(revision) and _is_str(sha256)):
+            return None
+        return cls(
+            path=path,
+            revision=revision,
+            sha256=sha256,
+            installed_at=fields.get("installed_at"),
+            updated_at=fields.get("updated_at"),
+        )
+
+
+@dataclass
+class WorldRecord(InstallRecord):
+    phase: str | None = None
+    files: list[str] | None = None
+
+    @classmethod
+    def from_dict(cls, raw: object) -> "WorldRecord | None":
+        base = super().from_dict(raw)
+        if not base:
+            return None
+        fields = _mapping(raw)
+        files = fields.get("files")
+        if not isinstance(files, list) or any(not _is_str(fname) for fname in files):
+            files = None
+        return cls(
+            path=base.path,
+            revision=base.revision,
+            sha256=base.sha256,
+            installed_at=base.installed_at,
+            updated_at=base.updated_at,
+            files=files,
+            phase=fields.get("phase"),
+        )
+
+
+@dataclass
+class Manifest:
+    profiles: dict[str, dict[str, InstallRecord | WorldRecord]] = field(
+        default_factory=dict
+    )
+    runtimes: dict[str, InstallRecord] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, raw: object) -> "Manifest":
+        document = _mapping(raw)
+        profiles = {}
+        for profile_name, raw_artifacts in _mapping(document.get("profiles")).items():
+            artifacts = {}
+            for key, value in _mapping(raw_artifacts).items():
+                rtype = WorldRecord if key == "world" else InstallRecord
+                artifacts[key] = rtype.from_dict(value)
+            profiles[profile_name] = artifacts
+        runtimes = {}
+        for runtime_name, raw_record in _mapping(document.get("runtimes")).items():
+            runtimes[runtime_name] = InstallRecord.from_dict(raw_record)
+        return cls(profiles=profiles, runtimes=runtimes)
+
+    @classmethod
+    def load_from_json(cls, path: Path) -> "Manifest":
+        if not path.is_file():
+            return Manifest()
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return Manifest()
+        return Manifest.from_dict(raw)
+
+    def save_to_json(self, path: Path) -> Path:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(asdict(self), indent=4), encoding="utf-8")
+        except OSError as exc:
+            raise RuntimeError(f"Failed to save manifest to '{path}': {exc}") from exc
+        return path
 
 
 class InstallTracker:
+    def __init__(self, config: ServerConfig):
+        self.manifest_path = config.installed_manifest
+        self.world_dir = config.world_dir
+        self.server_dir = config.server_dir
+        self.profile_name = config.profile
+        self.manifest = Manifest.load_from_json(self.manifest_path)
 
-    def __init__(self, manifest_path: Path):
-        self.manifest_path = manifest_path
+    def _profile_artifacts(self) -> dict[str, InstallRecord | WorldRecord]:
+        return self.manifest.profiles.setdefault(self.profile_name, {})
+
+    def _world_record(self) -> WorldRecord | None:
+        record = self._profile_artifacts().get("world")
+        return record if isinstance(record, WorldRecord) else None
+
+    def _runtimes(self) -> dict[str, InstallRecord]:
+        return self.manifest.runtimes
+
+    def _install_record(self, path: str | Path, revision: str) -> InstallRecord:
+        target = Path(path)
+        if target.is_file():
+            sha256 = self._file_fingerprint(target)
+        else:
+            sha256 = self._directory_fingerprint(target)
+        record = InstallRecord(
+            path=str(path),
+            revision=revision,
+            sha256=sha256,
+        )
+        self._touch(record)
+        return record
 
     def set_file_installed(self, path: str | Path, revision: str):
-        target = Path(path)
-        path = str(target)
-        entry = {
-            "path": path,
-            "revision": revision,
-            "sha256": self._file_fingerprint(target),
-        }
-        self._set_entry("files", path, entry)
-
-    def set_java_installed(self, path: str | Path, revision: str):
-        entry = {"path": str(path), "revision": revision}
-        self._set_entry("artifacts", "java", entry)
-
-    def set_world_installed(
-        self,
-        path: str | Path,
-        revision: str,
-        additional_files: Iterable[str | Path],
-        phase: str,
-    ):
-        target = Path(path)
-        path = str(target)
-        entry = {
-            "path": path,
-            "revision": revision,
-            "sha256": self._world_fingerprint(target),
-            "inventory": self._world_inventory(target),
-            "additional_files": [
-                {"file": str(file), "sha256": self._file_fingerprint(Path(file))}
-                for file in additional_files
-            ],
-            "phase": phase,
-        }
-        self._set_entry("artifacts", "world", entry)
-
-    def set_world_inventory(self, path: str | Path):
-        target = Path(path)
-        path = str(target)
-        entry = {"path": path, "inventory": self._world_inventory(target)}
-        self._set_entry("artifacts", "world", entry)
+        self._profile_artifacts()[str(path)] = self._install_record(path, revision)
+        self.save_manifest()
 
     def set_server_jar_installed(self, path: str | Path, revision: str):
-        entry = {"path": str(path), "revision": revision}
-        self._set_entry("artifacts", "server.jar", entry)
+        self._profile_artifacts()["server.jar"] = self._install_record(path, revision)
+        self.save_manifest()
+
+    def set_java_installed(self, path: str | Path, revision: str):
+        self._runtimes()[f"java-{revision}"] = self._install_record(path, revision)
+        self.save_manifest()
+
+    def _set_world_installed(self, revision: str, phase: str):
+        record = WorldRecord(
+            path=str(self.world_dir),
+            revision=revision,
+            sha256=self._world_fingerprint(),
+            files=self._world_files(),
+            phase=phase,
+        )
+        self._touch(record)
+        self._profile_artifacts()["world"] = record
+        self.save_manifest()
+
+    def set_world_downloaded(self, revision: str):
+        self._set_world_installed(revision, "downloaded")
+
+    def set_world_uploaded(self, revision: str):
+        self._set_world_installed(revision, "uploaded")
+
+    def _get_profile_record_installed(self, key: str, revision: str) -> bool:
+        record = self._profile_artifacts().get(key)
+        if record is None or record.revision != revision:
+            return False
+        target = Path(record.path)
+        if target.is_file():
+            return self._file_fingerprint(target) == record.sha256
+        else:
+            return self._directory_fingerprint(target) == record.sha256
 
     def get_file_installed(self, path: str | Path, revision: str) -> bool:
-        path = str(path)
-        entry = self._get_entry("files", path)
-        if entry.get("revision") != revision:
-            return False
-        if self.get_file_tampered(path, revision):
-            return False
-        return True
+        return self._get_profile_record_installed(str(path), revision)
 
-    def get_file_tampered(self, path: str | Path, revision: str) -> bool:
-        path = str(path)
-        target = Path(path)
-        entry = self._get_entry("files", path)
-        if entry.get("revision") != revision:
-            return False
-        if not target.is_file():
-            return True
-        return self._file_fingerprint(target) != entry.get("sha256")
+    def get_server_jar_installed(self, revision: str) -> bool:
+        return self._get_profile_record_installed("server.jar", revision)
 
     def get_java_installed(self, revision: str) -> bool:
-        entry = self._get_entry("artifacts", "java")
-        if entry.get("revision") != revision:
+        record = self._runtimes().get(f"java-{revision}")
+        if record is None or record.revision != revision:
             return False
-        path = entry.get("path")
-        if not path:
-            return False
-        return Path(path).is_file()
+        target = Path(record.path)
+        return target.is_dir() and self._directory_fingerprint(target) == record.sha256
 
     def get_world_installed(self, revision: str) -> bool:
-        entry = self._get_entry("artifacts", "world")
-        if entry.get("revision") != revision:
+        record = self._world_record()
+        if record is None or record.revision != revision:
             return False
-        if self.get_world_tampered(revision):
-            return False
-        return True
-
-    def get_world_tampered(self, revision: str) -> bool:
-        entry = self._get_entry("artifacts", "world")
-        path = entry.get("path")
-        if not isinstance(path, str):
-            return True
-        path = Path(path)
-        if revision != entry.get("revision"):
-            return False
-        if self._world_fingerprint(path) != entry.get("sha256"):
-            return True
-        additional_files = entry.get("additional_files")
-        if not isinstance(additional_files, list):
-            return True
-        for afile in additional_files:
-            if not isinstance(afile, dict):
-                return True
-            file = afile.get("file")
-            if not isinstance(file, str):
-                return True
-            file = Path(file)
-            if not file.is_file():
-                return True
-            expected = afile.get("sha256")
-            if self._file_fingerprint(Path(file)) != expected:
-                return True
-        return False
+        return self._world_fingerprint() == record.sha256
 
     def world_missing_files(self) -> bool:
-        entry = self._get_entry("artifacts", "world")
-        path = entry.get("path")
-        inventory = entry.get("inventory")
-        if not isinstance(path, str) or not isinstance(inventory, list):
+        record = self._world_record()
+        if record is None or record.files is None:
             return True
-        world_dir = Path(path)
-        current = set(self._world_inventory(world_dir))
-        return any(item not in current for item in inventory)
+        current = set(self._world_files())
+        return any(item not in current for item in record.files)
 
     @staticmethod
-    def _world_fingerprint(path: Path) -> str:
-        digest = hashlib.sha256()
-        if path.is_symlink():
-            digest.update(b"symlink\0")
-            digest.update(os.readlink(path).encode("utf-8", errors="surrogateescape"))
-            return digest.hexdigest()
-        if not path.is_dir():
-            digest.update(b"missing-or-not-directory")
-            return digest.hexdigest()
+    def _update_digest(digest: hashlib.sha256, record: list[object]) -> None:
+        encoded = json.dumps(record, separators=(",", ":"), ensure_ascii=True).encode(
+            "ascii"
+        )
+        digest.update(encoded)
+        digest.update(b"\0")
 
-        items = sorted(path.rglob("*"), key=lambda p: p.relative_to(path).as_posix())
+    def _all_world_files(self) -> list[tuple[str, Path]]:
+        world_dir = self.world_dir
+        server_dir = self.server_dir
+        entries = []
+        items = list(world_dir.rglob("*")) + list(server_dir.rglob("*.json"))
         for item in items:
-            if item.name == "session.lock":
+            if item.name == "session.lock" or item.name.startswith("."):
                 continue
+            rel = item.relative_to(server_dir).as_posix()
+            entries.append((rel, item))
+        entries.sort(key=lambda pair: pair[0])
+        return entries
+
+    def _world_fingerprint(self) -> str:
+        digest = hashlib.sha256()
+        for label, item in self._all_world_files():
             info = item.lstat()
-            record = [
-                item.relative_to(path).as_posix(),
+            record: list[object] = [
+                label,
                 stat.S_IFMT(info.st_mode),
                 stat.S_IMODE(info.st_mode),
             ]
             if stat.S_ISLNK(info.st_mode):
                 record.append(os.readlink(item))
             elif stat.S_ISREG(info.st_mode):
-                file_digest = hashlib.sha256()
-                with item.open("rb") as file:
-                    for chunk in iter(lambda: file.read(1024 * 1024), b""):
-                        file_digest.update(chunk)
-                record.append(file_digest.hexdigest())
-            digest.update(
-                json.dumps(record, separators=(",", ":"), ensure_ascii=True).encode(
-                    "ascii"
-                )
-            )
-            digest.update(b"\0")
+                record.append(self._file_fingerprint(item))
+            self._update_digest(digest, record)
         return digest.hexdigest()
 
-    @staticmethod
-    def _world_inventory(path: Path) -> list[str]:
-        if not path.is_dir() or path.is_symlink():
-            return []
-        return sorted(
-            item.relative_to(path).as_posix()
-            for item in path.rglob("*")
-            if not item.name.startswith(".")
-            if item.name != "session.lock"
-        )
+    def _world_files(self) -> list[str]:
+        files = [label for label, _ in self._all_world_files()]
+        return sorted(files)
 
     @staticmethod
     def _file_fingerprint(path: Path) -> str:
@@ -188,64 +259,30 @@ class InstallTracker:
                 digest.update(chunk)
         return digest.hexdigest()
 
-    def get_server_jar_installed(self, revision: str) -> bool:
-        entry = self._get_entry("artifacts", "server.jar")
-        if entry.get("revision") != revision:
-            return False
-        path = entry.get("path")
-        if not path:
-            return False
-        return Path(path).is_file()
+    @classmethod
+    def _directory_fingerprint(cls, path: Path) -> str:
+        digest = hashlib.sha256()
+        items = sorted(path.rglob("*"), key=lambda p: p.relative_to(path).as_posix())
+        for item in items:
+            info = item.lstat()
+            record: list[object] = [
+                item.relative_to(path).as_posix(),
+                stat.S_IFMT(info.st_mode),
+                stat.S_IMODE(info.st_mode),
+            ]
+            if stat.S_ISLNK(info.st_mode):
+                record.append(os.readlink(item))
+            elif stat.S_ISREG(info.st_mode):
+                record.append(cls._file_fingerprint(item))
+            cls._update_digest(digest, record)
+        return digest.hexdigest()
 
-    def _set_entry(self, section: str, target: str, values: dict[str, object]):
-        data = self._load_manifest()
-        data.setdefault(section, {})
-        existing = data[section].get(target)
-        entry = existing.copy() if isinstance(existing, dict) else {}
-        entry.update(values)
-        entry.setdefault("installed_at", datetime.now(timezone.utc).isoformat())
-        entry["updated_at"] = datetime.now(timezone.utc).isoformat()
-        if section == "files":
-            entry["path"] = target
-        data[section][target] = entry
-        self._save_installed_manifest(data)
+    @staticmethod
+    def _touch(record: InstallRecord | WorldRecord):
+        now = datetime.now(timezone.utc).isoformat()
+        if record.installed_at is None:
+            record.installed_at = now
+        record.updated_at = now
 
-    def _get_entry(self, section: str, target: str) -> dict:
-        data = self._load_manifest()
-        entry = data.get(section, {}).get(target)
-        return entry if isinstance(entry, dict) else {}
-
-    def _load_manifest(self) -> dict[str, object]:
-        empty = {"artifacts": {}, "files": {}}
-        if not self.manifest_path.is_file():
-            return empty
-        try:
-            data = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return empty
-        if not isinstance(data, dict):
-            return empty
-        data.setdefault("artifacts", {})
-        data.setdefault("files", {})
-        return data
-
-    def _save_installed_manifest(self, data: dict[str, object]):
-        self.manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self.manifest_path.parent,
-            prefix=f".{self.manifest_path.name}.",
-            suffix=".tmp",
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(data, handle, indent=2, sort_keys=True)
-                handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_name, self.manifest_path)
-        except Exception:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
+    def save_manifest(self):
+        self.manifest.save_to_json(self.manifest_path)

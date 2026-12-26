@@ -91,11 +91,7 @@ def download_archive(url: str, destination: Path) -> None:
 
 
 def additional_world_files(server_dir: Path) -> list[Path]:
-    return sorted(
-        file
-        for file in server_dir.glob("*.json")
-        if not file.name.startswith(".") and file.is_file()
-    )
+    return sorted(file for file in server_dir.glob("*.json") if file.is_file())
 
 
 def download_world(url: str, server_dir: Path, prune_stale_json: bool = False) -> None:
@@ -120,7 +116,7 @@ def download_world(url: str, server_dir: Path, prune_stale_json: bool = False) -
         _assert_safe_tree(payload)
 
         staged_world = payload / "world"
-        staged_jsons = sorted(additional_world_files(payload))
+        staged_jsons = additional_world_files(payload)
         if not staged_world.exists():
             raise ValueError("Archive missing required 'world' entry.")
 
@@ -181,7 +177,7 @@ def compress_world(server_dir: Path) -> Path:
                                 arcname=path.relative_to(world_dir.parent),
                                 recursive=False,
                             )
-                    for path in sorted(additional_world_files(server_dir)):
+                    for path in additional_world_files(server_dir):
                         archive.add(
                             path,
                             arcname=path.relative_to(server_dir),

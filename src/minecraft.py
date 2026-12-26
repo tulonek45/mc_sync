@@ -11,7 +11,6 @@ class MinecraftServer:
     def __init__(self, config: ServerConfig, output_callback: callable = None):
         self.config = config
         self.output_callback = output_callback
-        self.java = str(self.config.jre_path)
         self.process = None
         self.output_thread = None
         self.input_lock = threading.Lock()
@@ -23,9 +22,9 @@ class MinecraftServer:
         if not self.config.jar_path.is_file():
             raise ConfigurationError("Server jar file not found.")
 
-        self.java = str(self.config.jre_path)
+        java = str(self.config.jre_path())
         command = [
-            self.java,
+            java,
             f"-Xms{self.config.min_ram}",
             f"-Xmx{self.config.max_ram}",
             *self.config.jvm_args,
